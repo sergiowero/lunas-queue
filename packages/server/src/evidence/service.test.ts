@@ -21,7 +21,13 @@ import {
   RunSubagentRepository,
   TaskWorktreeRepository,
 } from "@lunasq/db";
-import { insertProject, insertRun, insertTask, migratedDatabase } from "@lunasq/db/test-helpers";
+import {
+  insertProject,
+  insertRepository,
+  insertRun,
+  insertTask,
+  migratedDatabase,
+} from "@lunasq/db/test-helpers";
 import {
   evidencePath,
   HOOK_EXECUTED,
@@ -68,15 +74,26 @@ let transcripts: FakeTranscripts;
 let service: EvidenceService;
 let wt: string;
 let taskId: string;
+let repositoryId: string;
 
 beforeEach(() => {
   db = migratedDatabase();
   transcripts = new FakeTranscripts();
-  service = new EvidenceService({ db, git: new RealGit(), transcripts });
+  service = new EvidenceService({
+    db,
+    git: new RealGit(),
+    transcripts,
+    taskDir: (id) => `/tasks/${id}`,
+  });
   wt = worktree();
   const project = insertProject(db);
+  repositoryId = project.repositoryId;
   taskId = insertTask(db, project.id, { goal: "Agregar login" }).id;
-  new TaskWorktreeRepository(db).recordWorktree(taskId, { branch: "uw-01", worktreePath: wt });
+  new TaskWorktreeRepository(db).recordWorktree(taskId, {
+    repositoryId,
+    branch: "uw-01",
+    worktreePath: wt,
+  });
 });
 
 const file = () => join(wt, evidencePath(taskId));
@@ -229,7 +246,8 @@ describe("EvidenceService.recordRun", () => {
       { title: "Subagent lunasq-code-reviewer (ag-1)", jsonl: null, note: "not found" },
     ];
     await service.recordRun(run.id);
-    expect(transcripts.requests[0]?.worktreePath).toBe(wt);
+    // Transcripts are filed by the agent's cwd: the task's directory.
+    expect(transcripts.requests[0]?.cwd).toBe(`/tasks/${taskId}`);
     expect(transcripts.requests[0]?.subagents.map((s) => s.agentId)).toEqual(["ag-1"]);
     const md = readFileSync(file(), "utf8");
     expect(md).toContain("hola agente");
@@ -272,9 +290,10 @@ describe("EvidenceService.recordRun", () => {
       reason: "run_not_found",
     });
     const run = closedRun();
-    new TaskWorktreeRepository(db).clearWorktreePath(taskId);
+    new TaskWorktreeRepository(db).clearWorktreePath(taskId, repositoryId);
     expect(await service.recordRun(run.id)).toEqual({ status: "skipped", reason: "no_worktree" });
     new TaskWorktreeRepository(db).recordWorktree(taskId, {
+      repositoryId,
       branch: "uw-01",
       worktreePath: join(wt, "borrado"),
     });
@@ -316,7 +335,7 @@ describe("EvidenceService.commit", () => {
     await service.recordRun(run.id);
     writeFileSync(join(wt, "ajeno.txt"), "cambio del agente");
 
-    const commit = await service.commit(taskId);
+    const commit = await service.commit(taskId, repositoryId);
     expect(commit).toMatch(/^[0-9a-f]{40}$/);
     expect(git(wt, "rev-parse", "HEAD")).toBe(commit);
     expect(git(wt, "show", "--name-only", "--format=", "HEAD")).toBe(evidencePath(taskId));
@@ -328,25 +347,25 @@ describe("EvidenceService.commit", () => {
 
   it("travels in the branch: the file is in HEAD's tree", async () => {
     await service.recordRun(closedRun().id);
-    await service.commit(taskId);
+    await service.commit(taskId, repositoryId);
     expect(git(wt, "ls-tree", "-r", "--name-only", "HEAD")).toContain(evidencePath(taskId));
   });
 
   it("a new section after the commit is committed as a separate change", async () => {
     await service.recordRun(closedRun().id);
-    const first = await service.commit(taskId);
-    expect(await service.commit(taskId)).toBeNull();
+    const first = await service.commit(taskId, repositoryId);
+    expect(await service.commit(taskId, repositoryId)).toBeNull();
     await service.recordRun(closedRun({ phase: "verify" }).id);
     expect(await new RealGit().isDirty(wt)).toBe(false);
-    const second = await service.commit(taskId);
+    const second = await service.commit(taskId, repositoryId);
     expect(second).not.toBe(first);
     expect(readFileSync(file(), "utf8").match(/^## Run /gm)).toHaveLength(2);
   });
 
   it("is null if there is no file or worktree", async () => {
-    expect(await service.commit(taskId)).toBeNull();
-    new TaskWorktreeRepository(db).clearWorktreePath(taskId);
-    expect(await service.commit(taskId)).toBeNull();
+    expect(await service.commit(taskId, repositoryId)).toBeNull();
+    new TaskWorktreeRepository(db).clearWorktreePath(taskId, repositoryId);
+    expect(await service.commit(taskId, repositoryId)).toBeNull();
   });
 
   it("also works if the project ignores lunasq/tasks/ in its .gitignore", async () => {
@@ -354,7 +373,7 @@ describe("EvidenceService.commit", () => {
     git(wt, "add", ".gitignore");
     git(wt, "commit", "-q", "-m", "ignore");
     await service.recordRun(closedRun().id);
-    expect(await service.commit(taskId)).toMatch(/^[0-9a-f]{40}$/);
+    expect(await service.commit(taskId, repositoryId)).toMatch(/^[0-9a-f]{40}$/);
   });
 });
 
@@ -364,5 +383,33 @@ describe("RunRepository without changes", () => {
     const before = new RunRepository(db).get(run.id);
     await service.recordRun(run.id);
     expect(new RunRepository(db).get(run.id)).toEqual(before);
+  });
+});
+
+describe("EvidenceService with several repositories", () => {
+  it("writes the same file in every worktree and commits it only in the repository asked", async () => {
+    const project = insertProject(db);
+    const second = insertRepository(db, project.id, { slug: "billing" });
+    const task = insertTask(db, project.id, { goal: "Facturar" });
+    const first = worktree();
+    const other = worktree();
+    const store = new TaskWorktreeRepository(db);
+    store.recordWorktree(task.id, {
+      repositoryId: project.repositoryId,
+      branch: "b",
+      worktreePath: first,
+    });
+    store.recordWorktree(task.id, { repositoryId: second.id, branch: "b", worktreePath: other });
+    const run = insertRun(db, task.id);
+    closeRun(db, run.id, { result: "success" });
+
+    await service.recordRun(run.id);
+    for (const dir of [first, other]) {
+      expect(readFileSync(join(dir, evidencePath(task.id)), "utf8")).toContain(`## Run ${run.id}`);
+    }
+
+    expect(await service.commit(task.id, second.id)).toMatch(/^[0-9a-f]{40}$/);
+    expect(git(other, "ls-tree", "-r", "--name-only", "HEAD")).toContain(evidencePath(task.id));
+    expect(git(first, "ls-tree", "-r", "--name-only", "HEAD")).not.toContain(evidencePath(task.id));
   });
 });

@@ -23,7 +23,13 @@ export function subscribeAfterMergeHooks(opts: AfterMergeHooksOptions): () => vo
     const { taskId } = message;
     if (!parsed.success || parsed.data.to !== "merged" || taskId === null) return;
     opts.hooks
-      .run({ taskId, point: "after_merge", prUrl: parsed.data.url })
+      .run({
+        taskId,
+        point: "after_merge",
+        prUrl: parsed.data.url,
+        // The merged PR's repository; old events, from single-repository projects, have none.
+        ...(parsed.data.repository && { repository: parsed.data.repository }),
+      })
       .catch((error: unknown) =>
         onError(error instanceof Error ? error : new Error(String(error)), taskId),
       );

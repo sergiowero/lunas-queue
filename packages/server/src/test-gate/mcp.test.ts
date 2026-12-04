@@ -35,7 +35,9 @@ async function harness() {
         db,
         git: new RealGit(),
         worktrees: {
-          ensure: async () => ({
+          ensure: async (_taskId: string, repositoryId: string) => ({
+            repositoryId,
+            slug: "repo",
             branch: "lunasq/t",
             path: wt,
             workspaceId: workspace.workspaceId,

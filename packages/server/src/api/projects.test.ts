@@ -7,12 +7,27 @@ import {
 import { describe, expect, it } from "vitest";
 import { createApp } from "../app.ts";
 
-const input = {
-  name: "lunas-queue",
-  repo: "sergiowero/lunas-queue",
+/** A repository of a project, checked out at `localPath`. */
+const repository = (localPath = "/repos/lunas-queue", slug = "lunas-queue") => ({
+  slug,
+  remote: `sergiowero/${slug}`,
   baseBranch: "main",
-  localPath: "/repos/lunas-queue",
-};
+  localPath,
+});
+
+const input = { name: "lunas-queue", repositories: [repository()] };
+
+/** Another project, with its own name and checkout. */
+const named = (name: string) => ({
+  ...input,
+  name,
+  repositories: [repository(`/repos/${name}`)],
+});
+
+type Created = { id: string; repositories: { id: string; slug: string }[] } & Record<
+  string,
+  unknown
+>;
 
 function setup() {
   const db = migratedDatabase();
@@ -31,14 +46,18 @@ function setup() {
 async function created(send: ReturnType<typeof setup>["send"], body: object = input) {
   const res = await send("POST", "/api/projects", body);
   expect(res.status).toBe(201);
-  return (await res.json()) as { id: string } & Record<string, unknown>;
+  return (await res.json()) as Created;
 }
 
 describe("POST /api/projects", () => {
   it("creates the project with defaults and answers 201", async () => {
     const { send } = setup();
     const project = await created(send);
-    expect(project).toMatchObject({ ...input, limits: {}, testCommand: null, bootstrap: null });
+    expect(project).toMatchObject({
+      name: input.name,
+      limits: {},
+      repositories: [{ ...repository(), provider: "github", testCommand: null, bootstrap: null }],
+    });
     // Phases are unassigned until the human selects an agent profile.
     expect(project.agentProfiles).toEqual({
       refine: null,
@@ -80,7 +99,10 @@ describe("POST /api/projects", () => {
   it("answers 409 with the conflicting field", async () => {
     const { send } = setup();
     await created(send);
-    const res = await send("POST", "/api/projects", { ...input, localPath: "/repos/otra" });
+    const res = await send("POST", "/api/projects", {
+      ...input,
+      repositories: [repository("/repos/otra")],
+    });
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ error: "conflict", field: "name" });
   });
@@ -89,8 +111,8 @@ describe("POST /api/projects", () => {
 describe("GET /api/projects", () => {
   it("lists ordered by name", async () => {
     const { send } = setup();
-    await created(send, { ...input, name: "zeta", localPath: "/repos/zeta" });
-    await created(send, { ...input, name: "alfa", localPath: "/repos/alfa" });
+    await created(send, named("zeta"));
+    await created(send, named("alfa"));
     const res = await send("GET", "/api/projects");
     expect(res.status).toBe(200);
     const list = (await res.json()) as { name: string }[];
@@ -111,14 +133,15 @@ describe("PATCH /api/projects/:id", () => {
   it("updates the fields sent", async () => {
     const { send } = setup();
     const project = await created(send);
+    const [repo] = project.repositories;
     const res = await send("PATCH", `/api/projects/${project.id}`, {
-      testCommand: "pnpm test",
+      repositories: [{ ...repo, testCommand: "pnpm test" }],
       limits: { concurrency: 2 },
     });
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({
       name: input.name,
-      testCommand: "pnpm test",
+      repositories: [{ id: repo?.id, testCommand: "pnpm test" }],
       limits: { concurrency: 2 },
     });
   });
@@ -142,20 +165,20 @@ describe("PATCH /api/projects/:id", () => {
     const { send } = setup();
     const project = await created(send);
     const res = await send("PATCH", `/api/projects/${project.id}`, {
-      baseBranch: "develop",
+      name: "renamed",
       agentProfiles: { refine: crypto.randomUUID() },
     });
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ error: "profile_not_found", phases: ["refine"] });
     const stored = (await (await send("GET", `/api/projects/${project.id}`)).json()) as {
-      baseBranch: string;
+      name: string;
     };
-    expect(stored.baseBranch).toBe("main");
+    expect(stored.name).toBe(input.name);
   });
 
   it("answers 404 if it does not exist", async () => {
     const { send } = setup();
-    const res = await send("PATCH", `/api/projects/${crypto.randomUUID()}`, { baseBranch: "dev" });
+    const res = await send("PATCH", `/api/projects/${crypto.randomUUID()}`, { name: "dev" });
     expect(res.status).toBe(404);
   });
 });
@@ -190,7 +213,7 @@ describe("errors and per-phase PATCH", () => {
   it("PATCH with a repeated name answers 409", async () => {
     const { send } = setup();
     await created(send);
-    const other = await created(send, { ...input, name: "otro", localPath: "/repos/otro" });
+    const other = await created(send, named("otro"));
     const res = await send("PATCH", `/api/projects/${other.id}`, { name: input.name });
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ error: "conflict", field: "name" });
@@ -215,6 +238,66 @@ describe("errors and per-phase PATCH", () => {
     const res = await send("GET", `/api/projects/${row.id}`);
     expect(res.status).toBe(500);
     expect(await res.json()).toMatchObject({ error: "invalid_row" });
+  });
+});
+
+describe("projects with several repositories", () => {
+  const two = {
+    name: "shop",
+    repositories: [repository("/repos/api", "api"), repository("/repos/billing", "billing")],
+  };
+
+  it("creates a project with several repositories, in order", async () => {
+    const { send } = setup();
+    const project = await created(send, two);
+    expect(project.repositories.map((r) => r.slug)).toEqual(["api", "billing"]);
+  });
+
+  it("rejects two repositories with the same slug with 400 and stores nothing", async () => {
+    const { send } = setup();
+    const res = await send("POST", "/api/projects", {
+      ...two,
+      repositories: [repository("/repos/a", "api"), repository("/repos/b", "api")],
+    });
+    expect(res.status).toBe(400);
+    expect(await (await send("GET", "/api/projects")).json()).toEqual([]);
+  });
+
+  it("PATCH adds a repository and keeps the ids of the ones it repeats", async () => {
+    const { send } = setup();
+    const project = await created(send, two);
+    const res = await send("PATCH", `/api/projects/${project.id}`, {
+      repositories: [...project.repositories, repository("/repos/web", "web")],
+    });
+    expect(res.status).toBe(200);
+    const updated = (await res.json()) as Created;
+    expect(updated.repositories.map((r) => r.slug)).toEqual(["api", "billing", "web"]);
+    expect(updated.repositories.slice(0, 2).map((r) => r.id)).toEqual(
+      project.repositories.map((r) => r.id),
+    );
+  });
+
+  it("PATCH that removes a repository a task works in answers 409 repository_in_use", async () => {
+    const { db, send } = setup();
+    const project = await created(send, two);
+    const [api, billing] = project.repositories;
+    insertTask(db, project.id, {
+      repositoryId: billing?.id as string,
+      worktreePath: "/wt/billing",
+    });
+    const res = await send("PATCH", `/api/projects/${project.id}`, { repositories: [api] });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: "repository_in_use" });
+  });
+
+  it("PATCH with a repository id the project does not have answers 400 repository_not_found", async () => {
+    const { send } = setup();
+    const project = await created(send, two);
+    const res = await send("PATCH", `/api/projects/${project.id}`, {
+      repositories: [{ ...repository("/repos/x", "x"), id: crypto.randomUUID() }],
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "repository_not_found" });
   });
 });
 

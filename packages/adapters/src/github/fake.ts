@@ -16,31 +16,39 @@ import { summarizeChecks } from "./wire.ts";
 export interface FakeGitHubOptions {
   /** `owner/repo` of the URLs (by default `lunasq/fake`). */
   repo?: string;
+  /**
+   * `owner/repo` of each checkout, as `gh` reads it from its remote: tasks with several
+   * repositories open one PR per repository with the same branch. By default, `repo` for all.
+   */
+  repoOf?: (cwd: string) => string;
   now?: () => Date;
 }
 
 export class FakeGitHub implements GitHubAdapter {
   /** Calls to createPr that opened a PR. */
   readonly created: CreatePrInput[] = [];
+  /** Current body of each PR, by URL. */
+  readonly bodies = new Map<string, string>();
 
-  private readonly repo: string;
+  private readonly repoOf: (cwd: string) => string;
   private readonly now: () => Date;
   private readonly prs = new Map<string, PullRequest>();
   private readonly failures = new Map<string, Error>();
   private seq = 0;
 
   constructor(opts: FakeGitHubOptions = {}) {
-    this.repo = opts.repo ?? "lunasq/fake";
+    const repo = opts.repo ?? "lunasq/fake";
+    this.repoOf = opts.repoOf ?? (() => repo);
     this.now = opts.now ?? (() => new Date());
   }
 
   async createPr(input: CreatePrInput): Promise<{ pr: PullRequest; created: boolean }> {
-    const existing = this.#findOpen(input.head, input.base);
+    const existing = this.#findOpen(input.cwd, input.head, input.base);
     if (existing) return { pr: structuredClone(existing), created: false };
     this.seq += 1;
     const pr: PullRequest = {
       number: this.seq,
-      url: `https://github.com/${this.repo}/pull/${this.seq}`,
+      url: `https://github.com/${this.repoOf(input.cwd)}/pull/${this.seq}`,
       state: "open",
       isDraft: input.draft ?? false,
       headBranch: input.head,
@@ -55,11 +63,16 @@ export class FakeGitHub implements GitHubAdapter {
     };
     this.prs.set(pr.url, pr);
     this.created.push(structuredClone(input));
+    this.bodies.set(pr.url, input.body);
     return { pr: structuredClone(pr), created: true };
   }
 
-  async findOpenPr(input: { head: string; base: string }): Promise<PullRequest | null> {
-    const pr = this.#findOpen(input.head, input.base);
+  async findOpenPr(input: {
+    cwd: string;
+    head: string;
+    base: string;
+  }): Promise<PullRequest | null> {
+    const pr = this.#findOpen(input.cwd, input.head, input.base);
     return pr ? structuredClone(pr) : null;
   }
 
@@ -67,6 +80,11 @@ export class FakeGitHub implements GitHubAdapter {
     const pr = this.#get(input.url);
     for (const { name } of input.labels) if (!pr.labels.includes(name)) pr.labels.push(name);
     return structuredClone(pr);
+  }
+
+  async updatePrBody(input: { url: string; body: string }): Promise<void> {
+    this.#get(input.url);
+    this.bodies.set(input.url, input.body);
   }
 
   async getPr(url: string): Promise<PullRequest> {
@@ -118,9 +136,14 @@ export class FakeGitHub implements GitHubAdapter {
     else this.failures.delete(url);
   }
 
-  #findOpen(head: string, base: string): PullRequest | undefined {
+  #findOpen(cwd: string, head: string, base: string): PullRequest | undefined {
+    const prefix = `https://github.com/${this.repoOf(cwd)}/pull/`;
     return [...this.prs.values()].find(
-      (pr) => pr.state === "open" && pr.headBranch === head && pr.baseBranch === base,
+      (pr) =>
+        pr.state === "open" &&
+        pr.url.startsWith(prefix) &&
+        pr.headBranch === head &&
+        pr.baseBranch === base,
     );
   }
 

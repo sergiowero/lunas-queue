@@ -41,7 +41,7 @@ const scriptName = (call: ProcessInput) => scriptPath(call).split("/").at(-1);
 
 async function setup(opts: { tree?: FakeTree; handler?: FakeProcessHandler } = {}) {
   const db = migratedDatabase();
-  const project = insertProject(db);
+  const project = insertProject(db, { slug: "repo" });
   const task = insertTask(db, project.id);
   const git = new FakeGit();
   git.addCheckout(project.localPath, { branch: "main", tree: opts.tree ?? baseTree });
@@ -49,15 +49,16 @@ async function setup(opts: { tree?: FakeTree; handler?: FakeProcessHandler } = {
   git.addCheckout(wtPath, { branch: taskBranch(task.id), tree: opts.tree ?? baseTree });
   const herdr = new FakeHerdr();
   const { workspace, rootPaneId } = await herdr.ensureWorkspace({ cwd: wtPath, label: "wt" });
-  const worktrees = {
-    ensure: vi.fn(async () => ({
-      branch: taskBranch(task.id),
-      path: wtPath,
-      workspaceId: workspace.workspaceId,
-      rootPaneId,
-      created: false,
-    })),
-  };
+  const ensure = vi.fn(async () => ({
+    repositoryId: project.repositoryId,
+    slug: "repo",
+    branch: taskBranch(task.id),
+    path: wtPath,
+    workspaceId: workspace.workspaceId,
+    rootPaneId,
+    created: false,
+  }));
+  const worktrees = { ensure };
   const runner = new FakeProcessRunner(opts.handler);
   const panes: string[] = [];
   /** Content of each script and its neighbors at the moment it runs (they are deleted afterwards). */
@@ -127,6 +128,7 @@ describe("HookService.run", () => {
       cwd: wtPath,
       env: {
         LUNASQ_PROJECT_ID: project.id,
+        LUNASQ_REPOSITORY: "repo",
         LUNASQ_TASK_ID: task.id,
         LUNASQ_RUN_ID: "run-1",
         LUNASQ_PHASE: "deliver",

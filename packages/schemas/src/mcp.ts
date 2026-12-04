@@ -54,6 +54,19 @@ export type UpdateChecklistInput = z.infer<typeof UpdateChecklistInput>;
 export const ReportFailureInput = z.strictObject({ reason: Prose });
 export type ReportFailureInput = z.infer<typeof ReportFailureInput>;
 
+// Implementation: the task also needs a repository the approved spec did not list.
+export const AddRepositoryInput = z.strictObject({ slug: z.string().min(1), reason: Prose });
+export type AddRepositoryInput = z.infer<typeof AddRepositoryInput>;
+
+export const TASK_REPOSITORY_ADDED = "task.repository_added";
+
+export const TaskRepositoryAddedPayload = z.strictObject({
+  runId: z.uuid(),
+  repository: z.string().min(1),
+  reason: Prose,
+});
+export type TaskRepositoryAddedPayload = z.infer<typeof TaskRepositoryAddedPayload>;
+
 export const ChecklistItem = z.strictObject({
   taskId: TaskItemId,
   title: z.string().min(1),

@@ -4,6 +4,7 @@
 // interpret a 401 as an OAuth request.
 import type { RunRow } from "@lunasq/db";
 import {
+  AddRepositoryInput,
   AskHumanInput,
   GetTaskContextInput,
   HandoffInput,
@@ -97,6 +98,15 @@ function buildServer(service: LunasqMcpService, token: string | undefined): McpS
       inputSchema: HandoffInput,
     },
     ({ handoff }) => guarded("submit_result", (run) => service.submitResult(run, handoff)),
+  );
+  server.registerTool(
+    "add_repository",
+    {
+      description:
+        "Implementation: the task needs a project repository the approved spec did not list. Creates its worktree on the task's branch and links it as <slug>/ in your working directory; give the reason. Returns the folder.",
+      inputSchema: AddRepositoryInput,
+    },
+    (input) => guarded("add_repository", (run) => service.addRepository(run, input)),
   );
   server.registerTool(
     "run_reviewer",

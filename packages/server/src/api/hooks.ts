@@ -9,7 +9,7 @@ import { invalidInput, notFound } from "./http.ts";
 
 /** What the view needs from the HookService. */
 export interface HookLister {
-  listHooks(projectId: string): Promise<ProjectHooks>;
+  listHooks(projectId: string, repositoryId?: string): Promise<ProjectHooks>;
 }
 
 export interface HookRoutesDeps {
@@ -30,9 +30,13 @@ export function hookRoutes({ projects, views, hooks }: HookRoutesDeps): Hono {
     .get("/", async (c) => {
       if (!hooks) return c.json({ error: "hooks_unavailable", message: "no hooks service" }, 503);
       try {
-        return c.json(await hooks.listHooks(projectId(c)));
+        const repositoryId = c.req.query("repository");
+        return c.json(await hooks.listHooks(projectId(c), repositoryId || undefined));
       } catch (error) {
         if (isHookError(error, "project_not_found")) return notFound(c, `project ${projectId(c)}`);
+        if (isHookError(error, "repository_not_found")) {
+          return notFound(c, `repository ${c.req.query("repository")}`);
+        }
         // Without network or the base branch it is unknown which hooks exist: it is not a server failure.
         const message = error instanceof Error ? error.message : String(error);
         return c.json({ error: "hooks_unavailable", message }, 502);

@@ -160,6 +160,21 @@ describe("RealGitHub", () => {
     expect(calls.slice(0, 3).every((c) => c.opts.cwd === "/wt/t1")).toBe(true);
   });
 
+  it("updatePrBody edits the body through stdin, never as an argument", async () => {
+    const { exec, calls } = scripted({ "pr edit": [{}] });
+    await new RealGitHub({ exec }).updatePrBody({ cwd: "/wt/t1", url, body: "--body" });
+    expect(calls.map((c) => c.args)).toEqual([["pr", "edit", url, "--body-file=-"]]);
+    expect(calls[0]?.opts).toMatchObject({ cwd: "/wt/t1", input: "--body" });
+  });
+
+  it("updatePrBody rejects what is not a PR URL without calling gh", async () => {
+    const { exec, calls } = scripted({});
+    await expect(
+      new RealGitHub({ exec }).updatePrBody({ cwd: "/wt/t1", url: "12", body: "b" }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    expect(calls).toEqual([]);
+  });
+
   it("addLabels rejects what is not a PR URL without calling gh", async () => {
     const { exec, calls } = scripted({});
     await expect(

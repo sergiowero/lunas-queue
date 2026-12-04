@@ -3,6 +3,7 @@
 // port and both share limits; the watcher observes the launched Runs and the reconciler
 // compares the database with herdr. The outbox publisher is started by whoever creates it; here only the
 // consumers are subscribed to it.
+import { dirname, join } from "node:path";
 import type { HerdrAdapter, ProcessRunner } from "@lunasq/adapters";
 import {
   type LunasqDatabase,
@@ -45,6 +46,11 @@ export interface OrchestratorOptions {
   processes: ProcessRunner;
   /** Stable MCP file and LunasQ MCP URL it writes on start (ADR 0002). */
   mcp: { configPath: string; url: string };
+  /**
+   * Where each task's directory (the agents' cwd) is created; by default `tasks/` next to the MCP
+   * file, that is `~/.lunasq/tasks` (docs/decisions/multi-repo-projects.md).
+   */
+  taskWorkspacesDir?: string;
   /** Stable settings and URL of the subagent hooks endpoint (ADR uw-19-revisores). */
   hooks: { settingsPath: string; url: string };
   config?: SchedulerConfigInput;
@@ -108,6 +114,7 @@ export class Orchestrator {
       projects,
       tasks: new TaskWorktreeRepository(opts.db),
       workspaces: new ProjectWorkspaceRepository(opts.db),
+      taskWorkspacesDir: opts.taskWorkspacesDir ?? join(dirname(opts.mcp.configPath), "tasks"),
     });
     let notifications = opts.notifications;
     if (!notifications) {

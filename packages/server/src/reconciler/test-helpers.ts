@@ -50,6 +50,7 @@ export function harness(
     projects,
     tasks: new TaskWorktreeRepository(db),
     workspaces: new ProjectWorkspaceRepository(db),
+    taskWorkspacesDir: "/tmp/lunasq-tasks",
   });
   const notifications: Notification[] = [];
   const errors: { error: Error; runId: string | null }[] = [];
@@ -97,7 +98,7 @@ export function harness(
   const taskRow = (id: string) =>
     db.$client
       .prepare(
-        "select number, state, sub_state as subState, worktree_path as worktreePath from tasks where id = ?",
+        "select number, state, sub_state as subState, (select worktree_path from task_repositories r where r.task_id = tasks.id limit 1) as worktreePath from tasks where id = ?",
       )
       .get(id) as {
       number: number;

@@ -166,7 +166,7 @@ describe("GET and PATCH /api/tasks/:id", () => {
       state: "completed",
       resultKind: "already_implemented",
       result: "# Ya está\n\nVive en `src/x.ts`.",
-      prUrl: null,
+      repositories: [],
       prState: null,
     });
     const listed = (await (await send("GET", "/api/tasks?state=completed")).json()) as TaskBody[];

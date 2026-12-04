@@ -46,8 +46,8 @@ export const GATE_ENV_ALLOWLIST = [
 export interface PaneTestGateDeps {
   db: LunasqDatabase;
   git: Pick<GitAdapter, "resolveCommit">;
-  /** Ensures the task's worktree (WorktreeService.ensure); the pane is opened from its root. */
-  worktrees: { ensure(taskId: string): Promise<EnsuredWorktree> };
+  /** Ensures the repository's worktree (WorktreeService.ensure); the pane is opened from its root. */
+  worktrees: { ensure(taskId: string, repositoryId: string): Promise<EnsuredWorktree> };
   /** HerdrPaneRunner over `herdr` by default. */
   runnerFor?: (parentPaneId: string) => ProcessRunner;
   herdr?: HerdrAdapter;
@@ -92,8 +92,7 @@ export class PaneTestGate implements TestGate {
       : {
           headSha: null,
           result: null,
-          error:
-            "the project has no test command configured: use ask_human so the human configures one",
+          error: `repository ${input.repository} has no test command configured: use ask_human so the human configures one`,
           durationMs: 0,
         };
     const { result, error } = execution;
@@ -110,6 +109,7 @@ export class PaneTestGate implements TestGate {
         payload: TestGateExecutedPayload.parse({
           runId: input.runId,
           trigger: input.trigger,
+          repository: input.repository,
           command,
           headSha: execution.headSha,
           exitCode: result?.exitCode ?? null,
@@ -141,7 +141,7 @@ export class PaneTestGate implements TestGate {
       .catch(() => null);
     try {
       // ensure is idempotent: with the worktree already ready it only returns its root pane.
-      const worktree = await this.worktrees.ensure(input.taskId);
+      const worktree = await this.worktrees.ensure(input.taskId, input.repositoryId);
       if (worktree.path !== input.worktreePath) {
         throw new Error(`the task worktree is ${worktree.path}, not ${input.worktreePath}`);
       }
@@ -149,7 +149,12 @@ export class PaneTestGate implements TestGate {
       const result = await this.runnerFor(rootPaneId).run({
         command,
         cwd: input.worktreePath,
-        env: { CI: "1", LUNASQ_TASK_ID: input.taskId, LUNASQ_RUN_ID: input.runId },
+        env: {
+          CI: "1",
+          LUNASQ_TASK_ID: input.taskId,
+          LUNASQ_RUN_ID: input.runId,
+          LUNASQ_REPOSITORY: input.repository,
+        },
         envAllowlist: GATE_ENV_ALLOWLIST,
         timeoutMs: this.timeoutMs,
       });

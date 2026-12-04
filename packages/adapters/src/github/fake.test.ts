@@ -20,6 +20,18 @@ gitHubContract("in-memory fake", async () => {
 describe("FakeGitHub: test controls", () => {
   const input = { cwd: "/repo", head: "lunasq/t1", base: "main", title: "t", body: "b" };
 
+  it("with repoOf, the same branch opens one PR per repository", async () => {
+    const fake = new FakeGitHub({ repoOf: (cwd) => `o/${cwd.slice(1)}` });
+    const api = await fake.createPr({ ...input, cwd: "/api" });
+    const billing = await fake.createPr({ ...input, cwd: "/billing" });
+    expect(api.pr.url).toBe("https://github.com/o/api/pull/1");
+    expect(billing).toMatchObject({
+      created: true,
+      pr: { url: "https://github.com/o/billing/pull/2" },
+    });
+    expect((await fake.createPr({ ...input, cwd: "/api" })).created).toBe(false);
+  });
+
   it("setChecks and addReview show up in getPr", async () => {
     const fake = new FakeGitHub();
     const { pr } = await fake.createPr(input);

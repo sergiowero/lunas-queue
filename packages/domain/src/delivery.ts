@@ -144,6 +144,8 @@ export function prBody(input: {
   verification: DeliveryVerdict;
   evidencePath: string;
   baseBranch: string;
+  /** The task's PRs in its other repositories (docs/decisions/multi-repo-projects.md). */
+  relatedPrs?: readonly { repository: string; url: string }[];
 }): string {
   const verdicts = new Map(input.verification.criteriaVerdicts.map((c) => [c.criterionId, c]));
   const criteria = input.criteria.map((c) => {
@@ -167,6 +169,15 @@ export function prBody(input: {
     `## Verification\n\n${reviewers.join("\n")}\n\n${refuted} finding${refuted === 1 ? "" : "s"} refuted by the approver. Branch integrated with \`${input.baseBranch}\` and test suite green before the push.`,
     `## Traceability\n\nFull evidence of each Run: \`${input.evidencePath}\`.`,
   ];
+  const related = input.relatedPrs ?? [];
+  if (related.length > 0) {
+    // Before the criteria: a long body is truncated at the end, never the links.
+    sections.splice(
+      1,
+      0,
+      `## Related PRs\n\nThis task also changes other repositories; merge them together.\n\n${related.map((pr) => `- \`${pr.repository}\`: ${pr.url}`).join("\n")}`,
+    );
+  }
   const trailers = `\n\n---\n\n${COMMIT_TRAILER_TASK}: ${input.taskId}\n${COMMIT_TRAILER_RUN}: ${input.runId}\n`;
   const body = sections.join("\n\n");
   const room = MAX_PR_BODY_CHARS - trailers.length;

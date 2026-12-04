@@ -204,6 +204,17 @@ describe("prBody", () => {
     expect(body).toContain("1 finding refuted");
   });
 
+  it("links the task's PRs in other repositories after the goal, and omits the section without them", () => {
+    const body = prBody({
+      ...input,
+      relatedPrs: [{ repository: "billing", url: "https://github.com/o/billing/pull/3" }],
+    });
+    expect(body).toContain("## Related PRs");
+    expect(body).toContain("- `billing`: https://github.com/o/billing/pull/3");
+    expect(body.indexOf("## Related PRs")).toBeLessThan(body.indexOf("## Acceptance criteria"));
+    expect(prBody(input)).not.toContain("## Related PRs");
+  });
+
   it("a huge body is truncated with a notice", () => {
     const body = prBody({
       ...input,

@@ -7,6 +7,7 @@ import {
   insertProject,
   insertRun,
   insertTask,
+  insertTaskRepository,
   migratedDatabase,
   setTaskPosition,
 } from "@lunasq/db/test-helpers";
@@ -206,6 +207,8 @@ describe("GET /api/tasks/:id/evidence", () => {
   it("without a worktree it reads it from the task's branch in the project repo", async () => {
     const { db, project, git, get } = setup();
     const task = insertTask(db, project.id, { branch: "lunasq/login" });
+    // The worktree was released: the task keeps its repository, without a path.
+    insertTaskRepository(db, task.id, project.repositoryId);
     const file = `lunasq/tasks/${task.id}.md`;
     git.addCheckout(project.localPath, { branch: "main", tree: {} });
     git.pushToRemote(project.localPath, "lunasq/login", { [file]: { content: "# En la branch" } });
@@ -219,6 +222,7 @@ describe("GET /api/tasks/:id/evidence", () => {
   it("after the merge, with the branch deleted, it reads it from the base branch", async () => {
     const { db, project, git, get } = setup();
     const task = insertTask(db, project.id, { branch: "lunasq/borrada", prState: "merged" });
+    insertTaskRepository(db, task.id, project.repositoryId, { prState: "merged" });
     const file = `lunasq/tasks/${task.id}.md`;
     git.addCheckout(project.localPath, {
       branch: "main",

@@ -341,9 +341,10 @@ describe("Reconciler", () => {
     await h.dispatcher.closeRun(run.id, { result: "success" });
     // The task freed itself and forgot its worktree in the database, but the checkout is still in the repo.
     h.db.$client
-      .prepare(
-        "update tasks set state = 'cancelled', sub_state = null, worktree_path = null where id = ?",
-      )
+      .prepare("update tasks set state = 'cancelled', sub_state = null where id = ?")
+      .run(taskId);
+    h.db.$client
+      .prepare("update task_repositories set worktree_path = null where task_id = ?")
       .run(taskId);
     const before = await h.worktrees.findOrphans(h.project.id);
     expect(before).toHaveLength(1);

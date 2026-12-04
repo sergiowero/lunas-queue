@@ -52,9 +52,18 @@ const MCP_CONFIG = "/cfg/lunasq-mcp.json";
 const HOOK_SETTINGS = "/cfg/lunasq-settings.json";
 
 const stoppables: { stop(): Promise<void> }[] = [];
+const dirs: string[] = [];
 afterEach(async () => {
   await Promise.all(stoppables.splice(0).map((s) => s.stop()));
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
+
+/** Directory of the tasks' directories, removed after each test. */
+function tasksDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "lunasq-tasks-"));
+  dirs.push(dir);
+  return dir;
+}
 
 function setup(
   opts: {
@@ -99,6 +108,7 @@ function setup(
     projects,
     tasks: new TaskWorktreeRepository(db),
     workspaces,
+    taskWorkspacesDir: tasksDir(),
   });
   const errors: { error: Error; runId: string | null }[] = [];
   let sessions = 0;
@@ -123,7 +133,7 @@ function setup(
   const taskRow = (id: string) =>
     db.$client
       .prepare(
-        "select state, sub_state as subState, worktree_path as worktreePath from tasks where id = ?",
+        "select state, sub_state as subState, (select worktree_path from task_repositories r where r.task_id = tasks.id) as worktreePath from tasks where id = ?",
       )
       .get(id) as { state: string; subState: string | null; worktreePath: string | null };
   return {
@@ -223,7 +233,8 @@ describe("PhaseDispatcher: end-to-end dispatch", () => {
   });
 
   it("claims, prepares the worktree, brings up the agent with its environment and sends it the phase", async () => {
-    const { db, project, herdr, dispatcher, runs, taskRow, errors, workspaces } = setup();
+    const { db, project, herdr, dispatcher, runs, taskRow, errors, workspaces, worktrees } =
+      setup();
     const task = insertTask(db, project.id);
 
     await dispatcher.dispatch(refine(task));
@@ -281,11 +292,13 @@ describe("PhaseDispatcher: end-to-end dispatch", () => {
     });
     expect(await herdr.readAgent({ name })).toBe(phasePrompt("refine", task.id));
 
-    // The pane opens in the task's worktree, inside the worktree's workspace.
-    const row = taskRow(task.id);
+    // The pane opens in the task's directory, which links the task's worktree.
     const snap = await herdr.snapshot();
-    expect(snap.panes.find((p) => p.paneId === run.herdrPane)?.cwd).toBe(row?.worktreePath);
-    expect(workspaces.get(project.id)).not.toBeNull();
+    expect(snap.panes.find((p) => p.paneId === run.herdrPane)?.cwd).toBe(
+      worktrees.taskDir(task.id),
+    );
+    expect(taskRow(task.id)?.worktreePath).not.toBeNull();
+    expect(workspaces.get(project.repositoryId)).not.toBeNull();
   });
 
   it("paneEnv overrides the pane defaults, like CLAUDE_CODE_FORK_SUBAGENT", async () => {
@@ -1223,7 +1236,9 @@ describe("PhaseDispatcher: review findings", () => {
 
     const snap = await ctx.herdr.snapshot();
     expect(snap.agents).toEqual([]);
-    expect(snap.panes).toHaveLength(panesBefore);
+    // Only the task's workspace, kept for the next dispatch, is new: no agent pane is left.
+    const taskDir = ctx.worktrees.taskDir(task.id);
+    expect(snap.panes.filter((p) => p.cwd !== taskDir)).toHaveLength(panesBefore);
     expect(ctx.runs.get(run?.id ?? "")).toMatchObject({ result: "cancelled", launchedAt: null });
     expect(watched).toEqual([]);
     expect(ctx.errors).toEqual([]);

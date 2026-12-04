@@ -261,6 +261,11 @@ describe("startRuntime", () => {
     await vi.waitFor(() => expect(runs.forTask(task.id)[0]?.herdrName).toBeTruthy());
     const run = runs.forTask(task.id)[0];
     const name = run?.herdrName as string;
+    // The name is recorded on claiming the Run; the agent exists once the launch prepares the
+    // task's directory and starts it.
+    await vi.waitFor(async () =>
+      expect((await herdr.snapshot()).agents.map((a) => a.name)).toContain(name),
+    );
 
     herdr.setAgentStatus(name, "blocked");
     await vi.waitFor(async () => {

@@ -35,10 +35,15 @@ describe("get_task_context", () => {
         number: task.number,
         goal: task.goal,
         state: "in_progress",
-        worktreePath: "/wt/tarea",
+        workspacePath: `/tasks/${task.id}`,
+        repositories: [
+          { slug: "repo", path: `/tasks/${task.id}/repo`, prUrl: null, prState: null },
+        ],
       },
       run: { id: run.id, phase: "implement", iteration: 0 },
-      project: { baseBranch: "main", testCommand: "pnpm test" },
+      project: {
+        repositories: [{ slug: "repo", baseBranch: "main", testCommand: "pnpm test" }],
+      },
       approvedSpec: { version: 1, content: specContentExample() },
       changesRequested: null,
       implementation: null,
@@ -417,7 +422,7 @@ describe("submit_result", () => {
       resultKind: "research",
       result: "# Hallazgos\n\nSQLite basta para un solo proceso.",
       title: "Elegir la base de datos",
-      prUrl: null,
+      repositories: [{ prUrl: null, prState: null }],
       prState: null,
     });
     expect(runOf(h, run.id)).toMatchObject({ result: "success", handoff });
@@ -459,7 +464,7 @@ describe("submit_result", () => {
       state: "completed",
       subState: null,
       resultKind: "already_implemented",
-      prUrl: null,
+      repositories: [{ prUrl: null, prState: null }],
       prState: null,
     });
     // The title is only set if it is still null: an already titled task does not change it.
@@ -512,7 +517,9 @@ describe("submit_result", () => {
   it("AC-3: without a worktree the branch cannot be checked", async () => {
     const h = mcpHarness();
     const { task, run, call } = await h.ready("implement", implementing);
-    h.db.$client.prepare("update tasks set worktree_path = null where id = ?").run(task.id);
+    h.db.$client
+      .prepare("update task_repositories set worktree_path = null where task_id = ?")
+      .run(task.id);
     const result = await call("submit_result", {
       handoff: resultFor(run, { phase: "implementation" }),
     });
@@ -714,6 +721,8 @@ describe("submit_for_verification", () => {
       {
         taskId: task.id,
         runId: run.id,
+        repositoryId: h.project.repositoryId,
+        repository: "repo",
         worktreePath: "/wt/tarea",
         command: "pnpm test",
         trigger: "submit_for_verification",
@@ -869,7 +878,7 @@ describe("submit_for_verification", () => {
       body: {
         error: "test_gate_failed",
         message:
-          "the test gate is red: fix the failures, commit and call submit_for_verification again",
+          "the test gate of repo is red: fix the failures, commit and call submit_for_verification again",
         output: "FAIL order.test.ts",
       },
     });
@@ -961,8 +970,9 @@ describe("submit_for_verification", () => {
     });
     expect(result.body).toMatchObject({
       error: "dirty_worktree",
-      message: "the worktree has uncommitted changes: commit or discard them, then call again",
-      issues: [{ path: "src/order.ts" }],
+      message:
+        "the worktree of repo has uncommitted changes: commit or discard them, then call again",
+      issues: [{ path: "repo/src/order.ts" }],
     });
     expect(h.testGate.calls).toHaveLength(0);
     expect(h.taskOf(task.id)).toMatchObject(implementing);
@@ -1049,6 +1059,8 @@ describe("submit_verdict", () => {
       {
         taskId: task.id,
         runId: run.id,
+        repositoryId: h.project.repositoryId,
+        repository: "repo",
         worktreePath: "/wt/tarea",
         command: "pnpm test",
         trigger: "verdict_pass",
@@ -1095,7 +1107,7 @@ describe("submit_verdict", () => {
     expect(runOf(h, run.id)?.handoff).toMatchObject({
       body: {
         verdict: "reject",
-        mustFix: [{ source: "approver", file: "src/order.ts" }],
+        mustFix: [{ source: "approver", file: "repo/src/order.ts" }],
       },
     });
   });
@@ -1108,7 +1120,7 @@ describe("submit_verdict", () => {
     const next = insertRun(h.db, run.taskId, { phase: "implement", iteration: 1 });
     const implementer = await h.connect(next.runToken);
     expect((await implementer.call("get_task_context")).body).toMatchObject({
-      rework: { mustFix: [{ source: "approver", file: "src/order.ts" }] },
+      rework: { mustFix: [{ source: "approver", file: "repo/src/order.ts" }] },
     });
   });
 
@@ -1579,7 +1591,7 @@ describe("run_reviewer: verifiable CLI executions", () => {
     expect(result).toEqual({ isError: false, body: { output: "NO FINDINGS" } });
     expect(reviewer.run).toHaveBeenCalledWith(
       expect.objectContaining({
-        worktreePath: task.worktreePath,
+        worktreePath: `/tasks/${task.id}`,
         reviewer: "lunasq-security-reviewer",
         instructions: "Revisa AC-1 y el diff de src/auth.ts",
       }),
@@ -1624,7 +1636,7 @@ describe("run_reviewer: verifiable CLI executions", () => {
     expect(result).toEqual({ isError: false, body: { output: "NO FINDINGS" } });
     expect(reviewer.run).toHaveBeenCalledWith(
       expect.objectContaining({
-        worktreePath: task.worktreePath,
+        worktreePath: `/tasks/${task.id}`,
         reviewer: "lunasq-security-reviewer",
         instructions: "Review AC-1 and src/auth.ts",
       }),
@@ -1655,7 +1667,7 @@ describe("run_reviewer: verifiable CLI executions", () => {
     expect(result).toEqual({ isError: false, body: { output: "NO FINDINGS" } });
     expect(reviewer.run).toHaveBeenCalledWith(
       expect.objectContaining({
-        worktreePath: task.worktreePath,
+        worktreePath: `/tasks/${task.id}`,
         reviewer: "lunasq-code-reviewer",
         instructions: "Review AC-1 and src/auth.ts",
       }),

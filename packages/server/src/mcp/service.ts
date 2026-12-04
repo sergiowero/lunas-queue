@@ -6,8 +6,10 @@
 // evidence, the project's iteration cap and the risk label.
 
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import {
   appendChecklist,
+  appendRepositoryAdded,
   applyTaskTitle,
   applyTransition,
   closeRun,
@@ -31,6 +33,7 @@ import {
 } from "@lunasq/db";
 import { checkReviewerEvidence, maxVerificationIterations } from "@lunasq/domain";
 import {
+  type AddRepositoryInput,
   type AskHumanInput,
   type ChecklistItem,
   DELIVERY_CONFLICT,
@@ -42,12 +45,15 @@ import {
   type MustFixFinding,
   type Phase,
   type PhaseInstruction,
+  type Project,
   parseHandoff,
   parseResultHandoff,
   REVIEWER_NAMES,
   type ReportFailureInput,
+  type ProjectRepository as RepositoryConfig,
   type RunReviewerInput,
   type Spec,
+  type Task,
   type TaskContext,
   TEST_GATE_EXECUTED,
   TestGateExecutedPayload,
@@ -56,7 +62,7 @@ import {
   VERDICT_RECORDED,
 } from "@lunasq/schemas";
 import type { CopilotReviewerExecutor, ReviewerExecutor } from "./copilot-reviewer.ts";
-import type { CommitVerifier, PhaseHooks, TestGate } from "./ports.ts";
+import type { CommitVerifier, PhaseHooks, TaskWorkspaces, TestGate } from "./ports.ts";
 
 export const TOOL_NAMES = [
   "get_task_context",
@@ -65,6 +71,7 @@ export const TOOL_NAMES = [
   "update_checklist",
   "submit_for_verification",
   "submit_result",
+  "add_repository",
   "run_reviewer",
   "submit_verdict",
   "report_failure",
@@ -105,6 +112,7 @@ export const TOOL_PHASES: Readonly<Record<ToolName, readonly Phase[]>> = {
   update_checklist: ["implement"],
   submit_for_verification: ["implement"],
   submit_result: ["refine", "implement"],
+  add_repository: ["implement"],
   run_reviewer: ["verify"],
   submit_verdict: ["verify"],
 };
@@ -142,6 +150,10 @@ export type McpErrorCode =
   // A phase hook with block policy failed: the task went to needs_human.
   | "hook_blocked"
   | "no_worktree"
+  // A repository slug that is not the project's.
+  | "repository_not_found"
+  // The repository's worktree could not be created.
+  | "worktree_failed"
   // The state machine rejected the transition (task state, guard or actor).
   | "transition_rejected";
 
@@ -188,6 +200,7 @@ export interface McpServiceDeps {
   testGate: TestGate;
   commitVerifier: CommitVerifier;
   phaseHooks: PhaseHooks;
+  workspaces: TaskWorkspaces;
   copilotReviewers?: CopilotReviewerExecutor;
   codexReviewers?: ReviewerExecutor;
   opencodeReviewers?: ReviewerExecutor;
@@ -202,6 +215,7 @@ export class LunasqMcpService {
   readonly #testGate: TestGate;
   readonly #commits: CommitVerifier;
   readonly #hooks: PhaseHooks;
+  readonly #workspaces: TaskWorkspaces;
   readonly #subagents: RunSubagentRepository;
   readonly #copilotReviewers: CopilotReviewerExecutor | undefined;
   readonly #codexReviewers: ReviewerExecutor | undefined;
@@ -219,6 +233,7 @@ export class LunasqMcpService {
     this.#testGate = deps.testGate;
     this.#commits = deps.commitVerifier;
     this.#hooks = deps.phaseHooks;
+    this.#workspaces = deps.workspaces;
     this.#subagents = new RunSubagentRepository(deps.db);
     this.#copilotReviewers = deps.copilotReviewers;
     this.#codexReviewers = deps.codexReviewers;
@@ -260,6 +275,7 @@ export class LunasqMcpService {
     const approved = this.#specs.approved(task.id);
     const latest = run.phase === "refine" ? this.#specs.list(task.id)?.at(-1) : undefined;
     const previous = this.#runs.previousRun(task.id, run.phase, run.id);
+    const workspacePath = this.#workspaces.taskDir(task.id);
     const context: TaskContext = {
       task: {
         id: task.id,
@@ -271,16 +287,28 @@ export class LunasqMcpService {
         subState: task.subState,
         verificationIteration: task.verificationIteration,
         branch: task.branch,
-        worktreePath: task.worktreePath,
+        workspacePath,
+        repositories: task.repositories
+          .filter((r) => r.worktreePath !== null)
+          .map((r) => ({
+            slug: r.slug,
+            path: join(workspacePath, r.slug),
+            prUrl: r.prUrl,
+            prState: r.prState,
+          })),
         // Only the instructions addressed to this Run's phase.
         instructions: this.#instructionsFor(task.id, run.phase),
       },
       run: { id: run.id, phase: run.phase, iteration: run.iteration },
       project: {
         name: project.name,
-        repo: project.repo,
-        baseBranch: project.baseBranch,
-        testCommand: project.testCommand ?? null,
+        repositories: project.repositories.map((r) => ({
+          slug: r.slug,
+          provider: r.provider,
+          remote: r.remote,
+          baseBranch: r.baseBranch,
+          testCommand: r.testCommand ?? null,
+        })),
       },
       approvedSpec: approved ? { version: approved.version, content: approved.content } : null,
       changesRequested:
@@ -324,6 +352,8 @@ export class LunasqMcpService {
     const parsed = this.#parse(run, input, "refinement");
     if (!parsed.ok) return parsed;
     const { assumptions: _assumptions, title, ...content } = parsed.data.body;
+    const repositories = checkSpecRepositories(this.#taskAndProject(run).project, content);
+    if (!repositories.ok) return repositories;
     // After a blocked hook the task already escalated: a retry does not run the hooks again.
     const moved = notRunning(this.#taskAndProject(run).task, "draft");
     if (moved) return moved;
@@ -407,8 +437,8 @@ export class LunasqMcpService {
     if (this.#reviewersInFlight.has(key)) {
       return fail("reviewer_already_running", `${input.reviewer} is already running in this Run`);
     }
-    const task = this.#tasks.get(run.taskId);
-    if (!task?.worktreePath)
+    const { task, project } = this.#taskAndProject(run);
+    if (worktreesOf(task, project).length === 0)
       return fail("no_worktree", "the task has no registered worktree: call report_failure");
 
     this.#reviewersInFlight.add(key);
@@ -417,7 +447,7 @@ export class LunasqMcpService {
     try {
       const result = await reviewers.run({
         run,
-        worktreePath: task.worktreePath,
+        worktreePath: this.#workspaces.taskDir(task.id),
         agentId,
         reviewer: input.reviewer,
         instructions: input.instructions,
@@ -457,15 +487,15 @@ export class LunasqMcpService {
     if (!coverage.ok) return coverage;
 
     const { task, project } = this.#taskAndProject(run);
-    if (!task.worktreePath)
+    const worktrees = worktreesOf(task, project);
+    if (worktrees.length === 0)
       return fail("no_worktree", "the task has no registered worktree: call report_failure");
     // After a blocked hook the task already escalated: a retry does not run hooks or the gate again.
     const moved = notRunning(task, "in_progress");
     if (moved) return moved;
 
-    const worktreePath = task.worktreePath;
     const rejected = await this.#gated(run, () =>
-      this.#checkWorktree(run, handoff, spec, worktreePath, project),
+      this.#checkWorktrees(run, handoff, spec, worktrees),
     );
     if (rejected) return rejected;
     return this.#write((tx) => {
@@ -521,18 +551,18 @@ export class LunasqMcpService {
     const moved = notRunning(task, origin);
     if (moved) return moved;
     if (run.phase === "implement") {
-      if (!task.worktreePath)
+      const worktrees = worktreesOf(task, project);
+      if (worktrees.length === 0)
         return fail("no_worktree", "the task has no registered worktree: call report_failure");
-      if (
-        await this.#commits.branchHasCommits({
-          worktreePath: task.worktreePath,
-          baseBranch: project.baseBranch,
-        })
-      ) {
-        return fail(
-          "branch_has_commits",
-          `the task's branch has commits on top of ${project.baseBranch}: deliver with submit_for_verification`,
-        );
+      for (const { repo, path } of worktrees) {
+        if (
+          await this.#commits.branchHasCommits({ worktreePath: path, baseBranch: repo.baseBranch })
+        ) {
+          return fail(
+            "branch_has_commits",
+            `the task's branch in ${repo.slug} has commits on top of ${repo.baseBranch}: deliver with submit_for_verification`,
+          );
+        }
       }
     }
 
@@ -654,6 +684,46 @@ export class LunasqMcpService {
     });
   }
 
+  /**
+   * Implementation: the task needs a repository the approved spec did not list. Creates its
+   * worktree, links it into the task's directory and records why. Idempotent.
+   */
+  async addRepository(
+    run: RunRow,
+    input: AddRepositoryInput,
+  ): Promise<Outcome<{ repository: string; path: string }>> {
+    const { task, project } = this.#taskAndProject(run);
+    const repo = project.repositories.find((r) => r.slug === input.slug);
+    if (!repo) {
+      return fail(
+        "repository_not_found",
+        `the project has no repository ${input.slug}; its repositories are: ${project.repositories.map((r) => r.slug).join(", ")}`,
+      );
+    }
+    const moved = notRunning(task, "in_progress");
+    if (moved) return moved;
+    const known = task.repositories.some((r) => r.repositoryId === repo.id && r.worktreePath);
+    try {
+      await this.#workspaces.addRepository(task.id, repo.id);
+    } catch (error) {
+      return fail("worktree_failed", error instanceof Error ? error.message : String(error));
+    }
+    if (!known) {
+      this.#write((tx) => {
+        appendRepositoryAdded(tx, task.id, {
+          runId: run.id,
+          repository: repo.slug,
+          reason: input.reason,
+        });
+        return { ok: true, data: null };
+      });
+    }
+    return {
+      ok: true,
+      data: { repository: repo.slug, path: join(this.#workspaces.taskDir(task.id), repo.slug) },
+    };
+  }
+
   reportFailure(run: RunRow, input: ReportFailureInput): Outcome<{ attempt: number }> {
     return this.#write((tx) => {
       const attempt = consecutiveFailures(tx, run.taskId, run.phase) + 1;
@@ -719,44 +789,67 @@ export class LunasqMcpService {
   }
 
   /**
-   * Before accepting a pass: clean worktree, HEAD at the commit that passed the
-   * `submit_for_verification` gate and green gate again; null if everything passes. This way the verifier cannot
-   * approve its own commit that, for example, deletes the red tests.
+   * Before accepting a pass, in every repository whose branch has commits: clean worktree, HEAD at
+   * the commit that passed the `submit_for_verification` gate and green gate again; null if
+   * everything passes. This way the verifier cannot approve its own commit that, for example,
+   * deletes the red tests.
    */
   async #checkPass(run: RunRow): Promise<Extract<Outcome<never>, { ok: false }> | null> {
     const { task, project } = this.#taskAndProject(run);
-    const worktreePath = task.worktreePath;
-    if (!worktreePath)
+    const worktrees = worktreesOf(task, project);
+    if (worktrees.length === 0)
       return fail("no_worktree", "the task has no registered worktree: call report_failure");
-    const expected = this.#gatedHead(run.taskId);
+    const expected = this.#gatedHeads(run.taskId, project);
+    // The repositories the implementation gate tested, plus any whose branch now has commits.
+    const found = await this.#withCommits(worktrees, (w) => expected.has(w.repo.slug));
+    // Without any, every worktree is checked: a pass never goes through untested.
+    const changed = found.length > 0 ? found : worktrees;
     // The verifier's reversion test touches the code: the gate runs on what is committed.
-    const unchanged = async () =>
-      (await this.#dirty(worktreePath)) ?? (await this.#sameHead(worktreePath, expected));
+    const unchanged = async () => {
+      for (const worktree of worktrees) {
+        const dirty = await this.#dirty(worktree);
+        if (dirty) return dirty;
+      }
+      for (const worktree of changed) {
+        const moved = await this.#sameHead(worktree, expected.get(worktree.repo.slug) ?? null);
+        if (moved) return moved;
+      }
+      return null;
+    };
     const before = await unchanged();
     if (before) return before;
-    const gate = await this.#runGate(run, worktreePath, project, "verdict_pass");
-    if (gate) return gate;
-    // The suite can take minutes: the worktree must not have moved while it ran.
+    for (const worktree of changed) {
+      const gate = await this.#runGate(run, worktree, "verdict_pass");
+      if (gate) return gate;
+    }
+    // The suites can take minutes: the worktrees must not have moved while they ran.
     return unchanged();
   }
 
-  /** Sha that the last green `submit_for_verification` gate of the task tested. */
-  #gatedHead(taskId: string): string | null {
-    let head: string | null = null;
+  /**
+   * Sha that the last green `submit_for_verification` gate of each repository tested, by slug.
+   * Events from before multi-repo projects carry no repository: they count for the first one.
+   */
+  #gatedHeads(taskId: string, project: Project): Map<string, string> {
+    const heads = new Map<string, string>();
+    const legacy = project.repositories[0]?.slug;
     for (const event of listEvents(this.#db, taskId)) {
       if (event.type !== TEST_GATE_EXECUTED) continue;
       const payload = TestGateExecutedPayload.safeParse(event.payload);
       if (!payload.success || payload.data.trigger !== "submit_for_verification") continue;
-      if (payload.data.passed) head = payload.data.headSha;
+      const slug = payload.data.repository ?? legacy;
+      if (slug === undefined) continue;
+      if (payload.data.passed && payload.data.headSha) heads.set(slug, payload.data.headSha);
+      else heads.delete(slug);
     }
-    return head;
+    return heads;
   }
 
   async #sameHead(
-    worktreePath: string,
+    { repo, path }: RepoWorktree,
     expected: string | null,
   ): Promise<Extract<Outcome<never>, { ok: false }> | null> {
-    const head = await this.#commits.head(worktreePath);
+    const head = await this.#commits.head(path);
     if (expected !== null) {
       if (head === expected) return null;
       // Closing a Run writes and sometimes commits the evidence after the implementer's gate.
@@ -764,11 +857,7 @@ export class LunasqMcpService {
       // gate runs on the current HEAD: the verdict keeps judging exactly what is tested.
       if (
         head !== null &&
-        (await this.#commits.onlyEvidenceBetween({
-          worktreePath,
-          from: expected,
-          to: head,
-        }))
+        (await this.#commits.onlyEvidenceBetween({ worktreePath: path, from: expected, to: head }))
       ) {
         return null;
       }
@@ -776,67 +865,109 @@ export class LunasqMcpService {
     return fail(
       "head_changed",
       expected === null
-        ? "there is no green submit_for_verification gate to compare the HEAD against"
-        : `the worktree HEAD (${head ?? "unreadable"}) is not the commit that passed the submit_for_verification gate (${expected})`,
+        ? `there is no green submit_for_verification gate in ${repo.slug} to compare the HEAD against`
+        : `the HEAD of ${repo.slug} (${head ?? "unreadable"}) is not the commit that passed the submit_for_verification gate (${expected})`,
     );
   }
 
-  async #dirty(worktreePath: string): Promise<Extract<Outcome<never>, { ok: false }> | null> {
-    const dirty = await this.#commits.uncommitted(worktreePath);
+  async #dirty({
+    repo,
+    path,
+  }: RepoWorktree): Promise<Extract<Outcome<never>, { ok: false }> | null> {
+    const dirty = await this.#commits.uncommitted(path);
     if (dirty.length === 0) return null;
     return fail(
       "dirty_worktree",
-      "the worktree has uncommitted changes: commit or discard them, then call again",
+      `the worktree of ${repo.slug} has uncommitted changes: commit or discard them, then call again`,
       {
-        issues: dirty.map((file) => ({ path: file, message: "uncommitted change" })),
+        issues: dirty.map((file) => ({
+          path: `${repo.slug}/${file}`,
+          message: "uncommitted change",
+        })),
       },
     );
   }
 
+  /**
+   * The task's worktrees with a diff: those `known` already counts, and those whose branch has
+   * commits on top of their base.
+   */
+  async #withCommits(
+    worktrees: RepoWorktree[],
+    known: (worktree: RepoWorktree) => boolean,
+  ): Promise<RepoWorktree[]> {
+    const changed: RepoWorktree[] = [];
+    for (const worktree of worktrees) {
+      if (
+        known(worktree) ||
+        (await this.#commits.branchHasCommits({
+          worktreePath: worktree.path,
+          baseBranch: worktree.repo.baseBranch,
+        }))
+      ) {
+        changed.push(worktree);
+      }
+    }
+    return changed;
+  }
+
   async #runGate(
     run: RunRow,
-    worktreePath: string,
-    project: { testCommand?: string | null },
+    { repo, path }: RepoWorktree,
     trigger: TestGateTrigger,
   ): Promise<Extract<Outcome<never>, { ok: false }> | null> {
     // The gate is run by LunasQ on what is committed: what the agent says about its tests does not count.
     const gate = await this.#testGate.run({
       taskId: run.taskId,
       runId: run.id,
-      worktreePath,
-      command: project.testCommand ?? null,
+      repositoryId: repo.id,
+      repository: repo.slug,
+      worktreePath: path,
+      command: repo.testCommand ?? null,
       trigger,
     });
     if (!gate.passed) {
       return fail(
         "test_gate_failed",
-        "the test gate is red: fix the failures, commit and call submit_for_verification again",
+        `the test gate of ${repo.slug} is red: fix the failures, commit and call submit_for_verification again`,
         { output: gate.output },
       );
     }
     return null;
   }
 
-  /** Commits of the branch, clean worktree and green test gate; null if everything passes. */
-  async #checkWorktree(
+  /**
+   * Clean worktrees, handoff commits in the task's branches and a green test gate in every
+   * repository with commits; null if everything passes.
+   */
+  async #checkWorktrees(
     run: RunRow,
     handoff: ImplementationHandoff,
     spec: Spec,
-    worktreePath: string,
-    project: { baseBranch: string; testCommand?: string | null },
+    worktrees: RepoWorktree[],
   ): Promise<Extract<Outcome<never>, { ok: false }> | null> {
-    const dirty = await this.#dirty(worktreePath);
-    if (dirty) return dirty;
-    const missing = await this.#commits.missing({
-      worktreePath,
-      baseBranch: project.baseBranch,
-      commits: handoff.body.commits,
-    });
+    for (const worktree of worktrees) {
+      const dirty = await this.#dirty(worktree);
+      if (dirty) return dirty;
+    }
+    // A commit belongs to the task if it is in the branch of one of its repositories.
+    const commits = handoff.body.commits;
+    let missing = commits;
+    const withHandoffCommits = new Set<string>();
+    for (const { repo, path } of worktrees) {
+      const absent = await this.#commits.missing({
+        worktreePath: path,
+        baseBranch: repo.baseBranch,
+        commits,
+      });
+      if (absent.length < commits.length) withHandoffCommits.add(repo.id);
+      missing = missing.filter((sha) => absent.includes(sha));
+    }
     if (missing.length > 0) {
-      return fail("commits_missing", "commits that are not in the task's branch", {
+      return fail("commits_missing", "commits that are not in the task's branches", {
         issues: missing.map((sha) => ({
           path: `body.commits[${handoff.body.commits.indexOf(sha)}]`,
-          message: `${sha} is not in the task's branch or is already in ${project.baseBranch}`,
+          message: `${sha} is not in the task's branch of any repository or is already in its base branch`,
         })),
       });
     }
@@ -846,17 +977,23 @@ export class LunasqMcpService {
       const blocked = await this.#runHooks(run, point);
       if (blocked) return blocked;
     }
-    const changedFiles = await this.#commits.changedFiles({
-      worktreePath,
-      baseBranch: project.baseBranch,
-    });
-    if (changedFiles === null) {
-      return fail(
-        "changed_files_unavailable",
-        `could not determine the files changed from ${project.baseBranch}`,
-      );
+    const found = await this.#withCommits(worktrees, (w) => withHandoffCommits.has(w.repo.id));
+    // Without any, every worktree is gated: the task never reaches verification untested.
+    const changed = found.length > 0 ? found : worktrees;
+    const sourceFiles: string[] = [];
+    for (const { repo, path } of changed) {
+      const files = await this.#commits.changedFiles({
+        worktreePath: path,
+        baseBranch: repo.baseBranch,
+      });
+      if (files === null) {
+        return fail(
+          "changed_files_unavailable",
+          `could not determine the files of ${repo.slug} changed from ${repo.baseBranch}`,
+        );
+      }
+      sourceFiles.push(...files.filter((file) => !file.startsWith("lunasq/tasks/")));
     }
-    const sourceFiles = changedFiles.filter((file) => !file.startsWith("lunasq/tasks/"));
     if (
       spec.content.deliverable !== "docs" &&
       sourceFiles.length > 0 &&
@@ -867,7 +1004,11 @@ export class LunasqMcpService {
         "this branch only changes documentation but the approved spec declares code. For research, remove the report and its task-only commits, then use submit_result; if those commits cannot safely be discarded, ask the human. For explicitly requested repository documentation, ask the human to reopen the spec with deliverable: docs.",
       );
     }
-    return this.#runGate(run, worktreePath, project, "submit_for_verification");
+    for (const worktree of changed) {
+      const gate = await this.#runGate(run, worktree, "submit_for_verification");
+      if (gate) return gate;
+    }
+    return null;
   }
 
   /** Hooks of the point; null if it did not block. A blocked point already escalated the task (HookService). */
@@ -1011,6 +1152,56 @@ function checkCriteria(
         issues,
       },
     );
+  }
+  return { ok: true, data: null };
+}
+
+type RepoWorktree = { repo: RepositoryConfig; path: string };
+
+/** The task's repositories that have a worktree, in the project's order. */
+function worktreesOf(task: Task, project: Project): RepoWorktree[] {
+  const paths = new Map(
+    task.repositories.flatMap((r) => (r.worktreePath ? [[r.repositoryId, r.worktreePath]] : [])),
+  );
+  return project.repositories.flatMap((repo) => {
+    const path = paths.get(repo.id);
+    return path ? [{ repo, path }] : [];
+  });
+}
+
+/**
+ * The spec's repositories must be the project's; with more than one repository in the project the
+ * refiner declares which ones the task touches.
+ */
+function checkSpecRepositories(
+  project: Project,
+  content: { repositories?: string[] | undefined },
+): Outcome<null> {
+  const slugs = new Set(project.repositories.map((r) => r.slug));
+  if (content.repositories === undefined) {
+    if (project.repositories.length > 1) {
+      return fail(
+        "spec_mismatch",
+        "the project has several repositories: list the ones the task touches",
+        {
+          issues: [
+            {
+              path: "body.repositories",
+              message: `required; the project's repositories are: ${[...slugs].join(", ")}`,
+            },
+          ],
+        },
+      );
+    }
+    return { ok: true, data: null };
+  }
+  const issues = content.repositories.flatMap((slug, i) =>
+    slugs.has(slug)
+      ? []
+      : [{ path: `body.repositories[${i}]`, message: `the project has no repository ${slug}` }],
+  );
+  if (issues.length > 0) {
+    return fail("spec_mismatch", "repositories that are not the project's", { issues });
   }
   return { ok: true, data: null };
 }

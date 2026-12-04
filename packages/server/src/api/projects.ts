@@ -9,6 +9,10 @@ function repositoryError(c: Context, error: unknown) {
   if (error instanceof ProjectRepositoryError && error.code === "profile_not_found") {
     return c.json({ error: error.code, phases: error.phases, message: error.message }, 400);
   }
+  // A repository id the project does not have: the update refers to something that is not there.
+  if (error instanceof ProjectRepositoryError && error.code === "repository_not_found") {
+    return c.json({ error: error.code, message: error.message }, 400);
+  }
   if (error instanceof ProjectRepositoryError && error.code !== "invalid_row") {
     return c.json({ error: error.code, field: error.field, message: error.message }, 409);
   }

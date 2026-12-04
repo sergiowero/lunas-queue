@@ -27,6 +27,7 @@ import {
   parseHooksConfig,
   planHooks,
   type TaskWorktreeStore,
+  taskRepositoryIds,
 } from "@lunasq/domain";
 import {
   COMMIT_TRAILER_RUN,
@@ -40,11 +41,15 @@ import {
   HookPoint as HookPointEnum,
   type HookPointOutcome,
   type Project,
+  type ProjectRepository,
 } from "@lunasq/schemas";
 import { KeyedLock } from "../worktrees/keyed-lock.ts";
-import type { EnsuredWorktree } from "../worktrees/service.ts";
+import type { EnsuredWorktree, WorktreePhase } from "../worktrees/service.ts";
 
-export type HookErrorCode = "task_not_found" | "project_not_found";
+/** Ensures the repository's worktree of the task when called. */
+type LazyWorktree = () => Promise<EnsuredWorktree>;
+
+export type HookErrorCode = "task_not_found" | "project_not_found" | "repository_not_found";
 
 export class HookError extends Error {
   readonly code: HookErrorCode;
@@ -66,8 +71,10 @@ export interface HookServiceDeps {
   herdr: HerdrAdapter;
   projects: ProjectConfigReader;
   tasks: TaskWorktreeStore;
-  /** Ensures the task's worktree (WorktreeService.ensure); the hooks run there. */
-  worktrees: { ensure(taskId: string): Promise<EnsuredWorktree> };
+  /** Ensures a worktree of the task (WorktreeService), only when a repository has scripts to run. */
+  worktrees: {
+    ensure(taskId: string, repositoryId: string): Promise<EnsuredWorktree>;
+  };
   /** Runner that opens a pane from `parentPaneId`; HerdrPaneRunner by default. */
   runnerFor?: (parentPaneId: string) => ProcessRunner;
   /** Where each run's private directory is created; the tmpdir by default. */
@@ -77,6 +84,13 @@ export interface HookServiceDeps {
 export interface RunHooksInput {
   taskId: string;
   point: HookPoint;
+  /**
+   * Only in this repository of the task; without it, in every repository the task works in
+   * (after_merge: the project's first one).
+   */
+  repositoryId?: string;
+  /** Like repositoryId, by slug (after_merge receives the slug of the merged PR's repository). */
+  repository?: string;
   /** The phase's Run; there is none in after_merge. */
   runId?: string | null;
   prUrl?: string | null;
@@ -107,6 +121,8 @@ export interface HookPointResult {
 }
 
 export interface ProjectHooks {
+  /** Slug of the repository whose base branch the hooks were read from. */
+  repository: string;
   baseRef: string;
   /** Error in lunasq/hooks/config; with it, the settings shown are the defaults. */
   configError: string | null;
@@ -179,14 +195,18 @@ export class HookService {
     return this.locks.run(input.taskId, () => this.runLocked(input));
   }
 
-  /** Hooks of each point as they are in the base branch, for the front end view. */
-  async listHooks(projectId: string): Promise<ProjectHooks> {
+  /**
+   * Hooks of each point as they are in the base branch of a repository of the project (the first
+   * one by default), for the front end view.
+   */
+  async listHooks(projectId: string, repositoryId?: string): Promise<ProjectHooks> {
     const project = this.project(projectId);
-    const baseRef = await this.fetchBase(project);
-    const config = parseHooksConfig(await this.readText(project, baseRef, HOOKS_CONFIG_PATH));
+    const repo = this.repository(project, repositoryId);
+    const baseRef = await this.fetchBase(repo);
+    const config = parseHooksConfig(await this.readText(repo, baseRef, HOOKS_CONFIG_PATH));
     const points = [];
     for (const point of HookPointEnum.options) {
-      const { files } = await this.readPoint(project, baseRef, point);
+      const { files } = await this.readPoint(repo, baseRef, point);
       const planned = planHooks(
         point,
         files.filter((f) => f.executable).map((f) => f.name),
@@ -194,50 +214,96 @@ export class HookService {
       );
       const hooks = [];
       for (const hook of planned) {
-        const content = await this.readText(project, baseRef, `${pointDir(point)}/${hook.script}`);
+        const content = await this.readText(repo, baseRef, `${pointDir(point)}/${hook.script}`);
         hooks.push({ ...hook, content: content ?? "" });
       }
       points.push({ point, hooks });
     }
-    return { baseRef, configError: config.ok ? null : config.message, points };
+    return {
+      repository: repo.slug,
+      baseRef,
+      configError: config.ok ? null : config.message,
+      points,
+    };
   }
 
+  /**
+   * Runs the point in each repository it applies to (docs/decisions/multi-repo-projects.md): the
+   * one of the input, the project's first for after_merge, or every repository the task works in.
+   * The result combines them: the worst outcome, every execution, and the first failure.
+   */
   private async runLocked(input: RunHooksInput): Promise<HookPointResult> {
     const task = this.tasks.get(input.taskId);
     if (!task) throw new HookError("task_not_found", `task ${input.taskId} does not exist`);
     const project = this.project(task.projectId);
+    const { point } = input;
+
+    let targets: { repo: ProjectRepository; worktree: LazyWorktree | null }[];
+    if (!hookPointRunsInWorktree(point)) {
+      const bySlug = input.repository
+        ? project.repositories.find((r) => r.slug === input.repository)?.id
+        : undefined;
+      targets = [{ repo: this.repository(project, input.repositoryId ?? bySlug), worktree: null }];
+    } else {
+      // The worktree is created only when a repository has scripts at the point: almost no
+      // point has any, and creating it is slow (bootstrap).
+      const ids = input.repositoryId
+        ? [input.repositoryId]
+        : taskRepositoryIds(
+            task,
+            project.repositories,
+            (hookPointPhase(point) ?? "implement") as WorktreePhase,
+          );
+      targets = ids.map((id) => ({
+        repo: this.repository(project, id),
+        worktree: () => this.worktrees.ensure(input.taskId, id),
+      }));
+    }
+    const results: HookPointResult[] = [];
+    for (const { repo, worktree } of targets) {
+      results.push(await this.runInRepository(input, project, repo, worktree));
+    }
+    return combineResults(point, results);
+  }
+
+  private async runInRepository(
+    input: RunHooksInput,
+    project: Project,
+    repo: ProjectRepository,
+    worktree: LazyWorktree | null,
+  ): Promise<HookPointResult> {
     const { point } = input;
     const runId = input.runId ?? null;
 
     let base: BaseHooks;
     let plan: PlannedHook[];
     try {
-      const baseRef = await this.fetchBase(project);
-      base = { baseRef, ...(await this.readPoint(project, baseRef, point)) };
+      const baseRef = await this.fetchBase(repo);
+      base = { baseRef, ...(await this.readPoint(repo, baseRef, point)) };
       const scripts = base.files.filter((f) => f.executable).map((f) => f.name);
       // With no scripts at the point nothing is recorded: it is the case for almost all points.
       if (scripts.length === 0) return emptyResult(point, baseRef);
-      const config = parseHooksConfig(await this.readText(project, baseRef, HOOKS_CONFIG_PATH));
+      const config = parseHooksConfig(await this.readText(repo, baseRef, HOOKS_CONFIG_PATH));
       if (!config.ok) {
-        return this.finish(input, { ...emptyResult(point, baseRef), error: config.message });
+        return this.finish(input, repo, { ...emptyResult(point, baseRef), error: config.message });
       }
       plan = planHooks(point, scripts, config.config);
     } catch (err) {
-      const error = `could not read the hooks from origin/${project.baseBranch}: ${message(err)}`;
-      return this.finish(input, { ...emptyResult(point, null), error });
+      const error = `could not read the hooks of ${repo.slug} from origin/${repo.baseBranch}: ${message(err)}`;
+      return this.finish(input, repo, { ...emptyResult(point, null), error });
     }
 
     let prepared: Prepared;
     try {
-      prepared = await this.prepare(project, input, base);
+      prepared = await this.prepare(project, repo, worktree, input, base);
     } catch (err) {
       const error = `could not prepare the hooks: ${message(err)}`;
-      return this.finish(input, { ...emptyResult(point, base.baseRef), error });
+      return this.finish(input, repo, { ...emptyResult(point, base.baseRef), error });
     }
 
     try {
       const { where, dir, dirtyBefore } = prepared;
-      const env = this.env(project, input, where);
+      const env = this.env(project, repo, input, where);
       const runner = this.runnerFor(where.paneId);
 
       const executions: HookExecution[] = [];
@@ -252,6 +318,7 @@ export class HookService {
             actor: "system",
             payload: HookExecutedPayload.parse({
               point,
+              repository: repo.slug,
               script: hook.script,
               baseRef: base.baseRef,
               runId,
@@ -278,7 +345,7 @@ export class HookService {
       if (where.commits && result.outcome !== "blocked") {
         await this.commitChanges(input, where.cwd, dirtyBefore, result);
       }
-      return this.finish(input, result);
+      return this.finish(input, repo, result);
     } finally {
       await prepared.cleanup();
     }
@@ -291,6 +358,8 @@ export class HookService {
    */
   private async prepare(
     project: Project,
+    repo: ProjectRepository,
+    lazyWorktree: LazyWorktree | null,
     input: RunHooksInput,
     base: BaseHooks,
   ): Promise<Prepared> {
@@ -298,14 +367,14 @@ export class HookService {
     const runDir = await mkdtemp(join(this.scriptsDir, "lunasq-hooks-"));
     let checkout: string | undefined;
     const cleanup = async () => {
-      if (checkout) await this.git.removeWorktree({ cwd: project.localPath, path: checkout });
+      if (checkout) await this.git.removeWorktree({ cwd: repo.localPath, path: checkout });
       await rm(runDir, { recursive: true, force: true });
     };
     try {
-      const dir = await this.materialize(project, base, input.point, join(runDir, "hooks"));
+      const dir = await this.materialize(repo, base, input.point, join(runDir, "hooks"));
       let where: Location;
-      if (hookPointRunsInWorktree(input.point)) {
-        const worktree = await this.worktrees.ensure(input.taskId);
+      if (lazyWorktree) {
+        const worktree = await lazyWorktree();
         where = {
           cwd: worktree.path,
           paneId: worktree.rootPaneId,
@@ -315,15 +384,16 @@ export class HookService {
       } else {
         checkout = join(runDir, "checkout");
         await this.git.addDetachedWorktree({
-          cwd: project.localPath,
+          cwd: repo.localPath,
           path: checkout,
           commit: base.baseRef,
         });
         const { rootPaneId } = await this.herdr.ensureWorkspace({
-          cwd: project.localPath,
-          label: project.name,
+          cwd: repo.localPath,
+          label:
+            project.repositories.length === 1 ? project.name : `${project.name} · ${repo.slug}`,
         });
-        where = { cwd: checkout, paneId: rootPaneId, branch: project.baseBranch, commits: false };
+        where = { cwd: checkout, paneId: rootPaneId, branch: repo.baseBranch, commits: false };
       }
       const dirtyBefore = where.commits && (await this.git.isDirty(where.cwd));
       return { where, dir, dirtyBefore, cleanup };
@@ -333,38 +403,43 @@ export class HookService {
     }
   }
 
-  private fetchBase(project: Project): Promise<string> {
-    return this.fetchLocks.run(project.localPath, async () => {
+  private fetchBase(repo: ProjectRepository): Promise<string> {
+    return this.fetchLocks.run(repo.localPath, async () => {
       // The sha fetch returns comes from the remote: `origin/<base>` is not re-read, since it lives in the
       // shared gitdir and a task's worktree could move it.
       return this.git.fetch({
-        cwd: project.localPath,
+        cwd: repo.localPath,
         remote: "origin",
-        branch: project.baseBranch,
+        branch: repo.baseBranch,
       });
     });
   }
 
-  private async readPoint(project: Project, baseRef: string, point: HookPoint) {
+  private async readPoint(repo: ProjectRepository, baseRef: string, point: HookPoint) {
     const files = await this.git.listFiles({
-      cwd: project.localPath,
+      cwd: repo.localPath,
       commit: baseRef,
       dir: pointDir(point),
     });
     return { files };
   }
 
-  private async readText(project: Project, baseRef: string, path: string) {
-    const content = await this.git.readFile({ cwd: project.localPath, commit: baseRef, path });
+  private async readText(repo: ProjectRepository, baseRef: string, path: string) {
+    const content = await this.git.readFile({ cwd: repo.localPath, commit: baseRef, path });
     return content?.toString("utf8");
   }
 
   /** Copies the point's files (scripts and auxiliaries) from the base commit to `dir`. */
-  private async materialize(project: Project, base: BaseHooks, point: HookPoint, dir: string) {
+  private async materialize(
+    repo: ProjectRepository,
+    base: BaseHooks,
+    point: HookPoint,
+    dir: string,
+  ) {
     await mkdir(dir, { mode: 0o700 });
     for (const file of base.files) {
       const content = await this.git.readFile({
-        cwd: project.localPath,
+        cwd: repo.localPath,
         commit: base.baseRef,
         path: `${pointDir(point)}/${file.name}`,
       });
@@ -377,15 +452,21 @@ export class HookService {
     return dir;
   }
 
-  private env(project: Project, input: RunHooksInput, where: { cwd: string; branch: string }) {
+  private env(
+    project: Project,
+    repo: ProjectRepository,
+    input: RunHooksInput,
+    where: { cwd: string; branch: string },
+  ) {
     const phase = hookPointPhase(input.point);
     return {
       LUNASQ_PROJECT_ID: project.id,
+      LUNASQ_REPOSITORY: repo.slug,
       LUNASQ_TASK_ID: input.taskId,
       LUNASQ_HOOK_POINT: input.point,
       LUNASQ_WORKTREE: where.cwd,
       LUNASQ_BRANCH: where.branch,
-      LUNASQ_BASE_BRANCH: project.baseBranch,
+      LUNASQ_BASE_BRANCH: repo.baseBranch,
       ...(input.runId && { LUNASQ_RUN_ID: input.runId }),
       ...(phase && { LUNASQ_PHASE: phase }),
       ...(input.prUrl && { LUNASQ_PR_URL: input.prUrl }),
@@ -461,8 +542,12 @@ export class HookService {
     }
   }
 
-  /** Records the point's result and, if it blocks, escalates the task. */
-  private finish(input: RunHooksInput, result: HookPointResult): HookPointResult {
+  /** Records the point's result in a repository (null: none was reached) and, if it blocks, escalates the task. */
+  private finish(
+    input: RunHooksInput,
+    repo: ProjectRepository | null,
+    result: HookPointResult,
+  ): HookPointResult {
     const blocked = result.error !== null || result.outcome === "blocked";
     const final = { ...result, outcome: blocked ? ("blocked" as const) : result.outcome };
     appendEvent(
@@ -473,6 +558,7 @@ export class HookService {
         actor: "system",
         payload: HookPointCompletedPayload.parse({
           point: final.point,
+          ...(repo && { repository: repo.slug }),
           baseRef: final.baseRef,
           runId: input.runId ?? null,
           outcome: final.outcome,
@@ -504,6 +590,45 @@ export class HookService {
     if (!project) throw new HookError("project_not_found", `project ${projectId} does not exist`);
     return project;
   }
+
+  /** The project's repository with that id; the first one without an id. */
+  private repository(project: Project, repositoryId?: string): ProjectRepository {
+    const repo =
+      repositoryId === undefined
+        ? project.repositories[0]
+        : project.repositories.find((r) => r.id === repositoryId);
+    if (!repo) {
+      throw new HookError(
+        "repository_not_found",
+        `repository ${repositoryId} is not one of ${project.name}'s`,
+      );
+    }
+    return repo;
+  }
+}
+
+const OUTCOME_RANK: Record<HookPointOutcome, number> = { passed: 0, warned: 1, blocked: 2 };
+
+/** One result for a point that ran in several repositories; none means it had nothing to run. */
+function combineResults(point: HookPoint, results: HookPointResult[]): HookPointResult {
+  const [first, ...rest] = results;
+  if (!first) return emptyResult(point, null);
+  if (rest.length === 0) return first;
+  const failed = results.find((r) => r.failedScript !== null || r.error !== null);
+  return {
+    point,
+    baseRef: first.baseRef,
+    outcome: results.reduce<HookPointOutcome>(
+      (worst, r) => (OUTCOME_RANK[r.outcome] > OUTCOME_RANK[worst] ? r.outcome : worst),
+      "passed",
+    ),
+    executions: results.flatMap((r) => r.executions),
+    failedScript: failed?.failedScript ?? null,
+    error: failed?.error ?? null,
+    commit: results.findLast((r) => r.commit !== null)?.commit ?? null,
+    commitSkipped: results.some((r) => r.commitSkipped),
+    escalated: results.some((r) => r.escalated),
+  };
 }
 
 function emptyResult(point: HookPoint, baseRef: string | null): HookPointResult {
