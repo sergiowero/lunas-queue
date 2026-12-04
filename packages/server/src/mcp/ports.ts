@@ -13,8 +13,11 @@ import {
 export type TestGateInput = {
   taskId: string;
   runId: string;
+  /** The repository whose suite runs, and its worktree (docs/decisions/multi-repo-projects.md). */
+  repositoryId: string;
+  repository: string;
   worktreePath: string;
-  /** Project test command; without it there is no green gate. */
+  /** The repository's test command; without it there is no green gate. */
   command: string | null;
   /** What the gate asked for; it stays in the `test_gate.executed` event. */
   trigger: TestGateTrigger;
@@ -28,6 +31,31 @@ export type TestGateResult = {
 
 export interface TestGate {
   run(input: TestGateInput): Promise<TestGateResult>;
+}
+
+/** The task's directory and its repositories (worktrees/service.ts). */
+export interface TaskWorkspaces {
+  /** The task's directory, the agent's cwd: one folder per repository, named by its slug. */
+  taskDir(taskId: string): string;
+  /** Creates the repository's worktree for the task and links it into the task's directory. */
+  addRepository(taskId: string, repositoryId: string): Promise<void>;
+}
+
+/** Without composed worktrees: the task's directory under `dir`, and no repository can be added. */
+export class UnavailableTaskWorkspaces implements TaskWorkspaces {
+  readonly #dir: string;
+
+  constructor(dir: string) {
+    this.#dir = dir;
+  }
+
+  taskDir(taskId: string): string {
+    return `${this.#dir}/${taskId}`;
+  }
+
+  async addRepository(): Promise<void> {
+    throw new Error("worktrees are not available in this server");
+  }
 }
 
 export type CommitCheckInput = {
@@ -67,6 +95,8 @@ export type PhaseHookInput = {
   phaseResult?: string | null;
   /** PR URL, in the hooks that run when it already exists (`after_delivery`). */
   prUrl?: string | null;
+  /** Only this repository's hooks (e.g. the one whose PR `prUrl` is); without it, every repository's. */
+  repositoryId?: string;
 };
 
 export type PhaseHookResult = {

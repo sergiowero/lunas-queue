@@ -20,6 +20,8 @@ export const DeliveryConflictPayload = z.strictObject({
   // Verifier Run within which delivery ran (for PR failures, that of the last pass).
   runId: z.uuid(),
   reason: DeliveryConflictReason,
+  // Slug of the repository where it happened; absent in events from before multi-repo projects.
+  repository: z.string().min(1).optional(),
   baseBranch: z.string().min(1),
   // Files in conflict (rebase_conflict); empty if the suite or a GitHub check fails.
   files: z.array(z.string().min(1)).max(200),

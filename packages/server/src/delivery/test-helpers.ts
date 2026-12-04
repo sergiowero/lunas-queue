@@ -53,6 +53,7 @@ function trace<T extends object>(calls: string[], target: T, methods: string[], 
 export function deliveryHarness(options: DeliveryHarnessOptions = {}) {
   const db: LunasqDatabase = migratedDatabase();
   const project = insertProject(db, {
+    slug: "repo",
     baseBranch: "main",
     testCommand: options.testCommand === undefined ? "pnpm test" : options.testCommand,
   });
@@ -126,12 +127,18 @@ export function deliveryHarness(options: DeliveryHarnessOptions = {}) {
     hooks,
     testGate,
     worktrees: {
-      ensure: async () => ({
-        path: WORKTREE,
-        branch: BRANCH,
-        workspaceId: "w",
-        rootPaneId: "p",
-        created: false,
+      ensureTask: async () => ({
+        repositories: [
+          {
+            repositoryId: project.repositoryId,
+            slug: "repo",
+            path: WORKTREE,
+            branch: BRANCH,
+            workspaceId: "w",
+            rootPaneId: "p",
+            created: false,
+          },
+        ],
       }),
     },
     runs: {

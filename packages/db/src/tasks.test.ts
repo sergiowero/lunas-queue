@@ -444,7 +444,7 @@ describe("completeTaskWithResult", () => {
       resultKind: "research",
       result: "# Hallazgos",
       title: "Investigar la cola",
-      prUrl: null,
+      repositories: [],
       prState: null,
     });
     const events = listEvents(db, task.id);

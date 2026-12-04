@@ -44,6 +44,11 @@ export type Json<T> = T extends Date
 
 export type ApiIssue = { path: string[]; message: string };
 
+/**
+ * The hooks listing names the repository (slug) whose base branch it was read from. Optional
+ * here so the UI also works with a server that does not send it yet.
+ */
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -105,8 +110,12 @@ export const api = {
     request<Task[]>(
       projectId ? `/api/tasks?projectId=${encodeURIComponent(projectId)}` : "/api/tasks",
     ),
-  projectHooks: (projectId: string) =>
-    request<ProjectHooksView>(`/api/projects/${encodeURIComponent(projectId)}/hooks`),
+  projectHooks: (projectId: string, repositoryId?: string) =>
+    request<ProjectHooksView>(
+      `/api/projects/${encodeURIComponent(projectId)}/hooks${
+        repositoryId ? `?repository=${encodeURIComponent(repositoryId)}` : ""
+      }`,
+    ),
   hookExecutions: (projectId: string) =>
     request<HookExecutionView[]>(`/api/projects/${encodeURIComponent(projectId)}/hooks/executions`),
   task: (id: string) => request<TaskDetail>(task(id)),

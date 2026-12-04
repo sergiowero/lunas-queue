@@ -138,7 +138,9 @@ describe.skipIf(!enabled)("phase skills against real Claude Code", { timeout: 1_
       db,
       git: new RealGit(),
       worktrees: {
-        ensure: async () => ({
+        ensure: async (_taskId: string, repositoryId: string) => ({
+          repositoryId,
+          slug: "repo",
           branch: BRANCH,
           path: repo,
           workspaceId: "local",

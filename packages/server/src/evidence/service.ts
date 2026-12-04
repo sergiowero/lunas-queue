@@ -44,6 +44,8 @@ export interface EvidenceServiceDeps {
   git: Pick<GitAdapter, "commitPaths">;
   /** Without it, the sections carry no transcripts. */
   transcripts?: TranscriptSource;
+  /** The task's directory: the agents' cwd, where their transcripts are filed. */
+  taskDir: (taskId: string) => string;
 }
 
 export class EvidenceService {
@@ -54,6 +56,7 @@ export class EvidenceService {
   readonly #db: LunasqDatabase;
   readonly #git: Pick<GitAdapter, "commitPaths">;
   readonly #transcripts: TranscriptSource;
+  readonly #taskDir: (taskId: string) => string;
   /** One file per task: writes of the same task go in order. */
   readonly #locks = new KeyedLock();
 
@@ -61,6 +64,7 @@ export class EvidenceService {
     this.#db = deps.db;
     this.#git = deps.git;
     this.#transcripts = deps.transcripts ?? new NoTranscripts();
+    this.#taskDir = deps.taskDir;
     this.#runs = new RunRepository(deps.db);
     this.#subagents = new RunSubagentRepository(deps.db);
     this.#tasks = new TaskRepository(deps.db);
@@ -78,13 +82,16 @@ export class EvidenceService {
       const run = this.#runs.get(runId);
       if (!run) return { status: "skipped", reason: "run_not_found" } as const;
       if (run.endedAt === null) return { status: "skipped", reason: "run_open" } as const;
-      const worktreePath = this.#worktreePath(run.taskId);
+      // The same file in every repository of the task: whichever gets a PR carries it.
+      const worktrees = this.#worktreePaths(run.taskId);
       const task = this.#tasks.get(run.taskId);
-      if (!worktreePath || !task) return { status: "skipped", reason: "no_worktree" } as const;
+      if (worktrees.length === 0 || !task)
+        return { status: "skipped", reason: "no_worktree" } as const;
 
       const { gates, hooks } = this.#logOf(run.taskId, run.id);
       const subagents = this.#subagents.forRun(run.id);
-      const raw = await this.#transcripts.forRun({ run, worktreePath, subagents });
+      const cwd = this.#taskDir(run.taskId);
+      const raw = await this.#transcripts.forRun({ run, cwd, subagents });
       const section = renderRunSection({
         run,
         gates,
@@ -92,24 +99,30 @@ export class EvidenceService {
         transcripts: raw.map(toSectionTranscript),
       });
 
-      const path = join(worktreePath, evidencePath(run.taskId));
-      const current = await readFile(path, "utf8").catch(() => null);
       const header = evidenceHeader({ taskId: run.taskId, goal: task.goal });
-      const next = upsertRunSection(current, header, run.id, section);
-      if (next === current) return { status: "unchanged", path } as const;
-      await writeAtomic(worktreePath, path, next);
-      return { status: "written", path } as const;
+      let written = false;
+      for (const worktreePath of worktrees) {
+        const path = join(worktreePath, evidencePath(run.taskId));
+        const current = await readFile(path, "utf8").catch(() => null);
+        const next = upsertRunSection(current, header, run.id, section);
+        if (next === current) continue;
+        await writeAtomic(worktreePath, path, next);
+        written = true;
+      }
+      const path = join(worktrees[0] as string, evidencePath(run.taskId));
+      return { status: written ? "written" : "unchanged", path } as const;
     });
   }
 
   /**
-   * Commits the evidence file with the task trailers and its last Run, so it travels
-   * in the branch and in the PR. The rest of the worktree is not touched. Returns the sha, or null if there is no
-   * file or it did not change since the last commit.
+   * Commits the evidence file in the repository's worktree with the task trailers and its last
+   * Run, so it travels in the branch and in the PR. The rest of the worktree is not touched. Only
+   * the repositories that get a PR commit it: a commit in the others would give them a diff.
+   * Returns the sha, or null if there is no file or it did not change since the last commit.
    */
-  async commit(taskId: string): Promise<string | null> {
+  async commit(taskId: string, repositoryId: string): Promise<string | null> {
     return this.#locks.run(taskId, async () => {
-      const worktreePath = this.#worktreePath(taskId);
+      const worktreePath = this.#worktreePaths(taskId, repositoryId)[0];
       if (!worktreePath) return null;
       const path = evidencePath(taskId);
       if (!existsSync(join(worktreePath, path))) return null;
@@ -126,9 +139,15 @@ export class EvidenceService {
     });
   }
 
-  #worktreePath(taskId: string): string | null {
-    const path = this.#worktrees.get(taskId)?.worktreePath ?? null;
-    return path && existsSync(path) ? path : null;
+  /** Existing worktrees of the task, or of one of its repositories. */
+  #worktreePaths(taskId: string, repositoryId?: string): string[] {
+    return (this.#worktrees.get(taskId)?.repositories ?? []).flatMap((r) =>
+      r.worktreePath &&
+      (repositoryId === undefined || r.repositoryId === repositoryId) &&
+      existsSync(r.worktreePath)
+        ? [r.worktreePath]
+        : [],
+    );
   }
 
   /** Gate and hooks of the Run, in Event log order. */

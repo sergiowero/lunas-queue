@@ -52,6 +52,8 @@ const commitSha = z.string().regex(/^[0-9a-f]{40}$/, "sha de commit");
 
 export const HookExecutedPayload = z.strictObject({
   point: HookPoint,
+  // Slug of the repository it ran in; absent in events from before multi-repo projects.
+  repository: z.string().min(1).optional(),
   script: HookScriptName,
   // Commit of the base branch from which the script was read.
   baseRef: commitSha,
@@ -72,6 +74,8 @@ export type HookPointOutcome = z.infer<typeof HookPointOutcome>;
 
 export const HookPointCompletedPayload = z.strictObject({
   point: HookPoint,
+  // Slug of the repository it ran in; absent in events from before multi-repo projects.
+  repository: z.string().min(1).optional(),
   // null if the base branch could not be read.
   baseRef: commitSha.nullable(),
   runId: z.string().min(1).nullable(),
@@ -98,6 +102,8 @@ export type HookView = z.infer<typeof HookView>;
 
 /** The hooks of a project in `lunasq/hooks/` of the base branch, per point and in execution order. */
 export const ProjectHooksView = z.strictObject({
+  // Slug of the repository whose base branch the hooks were read from.
+  repository: z.string().min(1),
   baseRef: commitSha,
   // Error of lunasq/hooks/config; with it, the displayed settings are the defaults.
   configError: z.string().nullable(),

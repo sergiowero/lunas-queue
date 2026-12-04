@@ -114,9 +114,9 @@ describe.skipIf(!enabled)("dispatcher contra herdr real", { timeout: 60_000 }, (
     });
     const project = new ProjectRepository(db).create({
       name: `dispatch-${process.pid}`,
-      repo: "lunasq/toy",
-      baseBranch: "main",
-      localPath: join(dir, "repo"),
+      repositories: [
+        { slug: "toy", remote: "lunasq/toy", baseBranch: "main", localPath: join(dir, "repo") },
+      ],
       agentProfiles: { refine: profile.id },
     });
     const task = insertTask(db, project.id);

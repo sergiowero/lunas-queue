@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { FakeApi } from "../../test/fake-api.ts";
+import { FakeApi, taskRepository } from "../../test/fake-api.ts";
 import { renderApp } from "../../test/render.tsx";
 import { buttonVariants } from "../components/ui/button.tsx";
 
@@ -17,8 +17,8 @@ describe("Completed tab", () => {
       title: "Entrega lista",
       state: "completed",
       subState: null,
-      prUrl: "https://github.com/o/r/pull/7",
       prState: "merged",
+      repositories: [taskRepository({ prUrl: "https://github.com/o/r/pull/7", prState: "merged" })],
     });
     fake.addTask(two.id, { goal: "Otra completada", state: "completed", subState: null });
     fake.addTask(one.id, { goal: "En curso", state: "in_progress", subState: "running" });
@@ -83,8 +83,8 @@ describe("Completed tab", () => {
       goal: "Con PR mergeado",
       state: "completed",
       subState: null,
-      prUrl: "https://github.com/o/r/pull/9",
       prState: "merged",
+      repositories: [taskRepository({ prUrl: "https://github.com/o/r/pull/9", prState: "merged" })],
     });
     const { user } = renderApp("/completed", fake);
 
@@ -220,8 +220,8 @@ describe("Completed tab", () => {
       goal: "Con PR",
       state: "completed",
       subState: null,
-      prUrl: "https://github.com/o/r/pull/7",
       prState: "merged",
+      repositories: [taskRepository({ prUrl: "https://github.com/o/r/pull/7", prState: "merged" })],
     });
     renderApp("/completed", fake);
 
@@ -235,14 +235,47 @@ describe("Completed tab", () => {
     }
   });
 
+  it("a task with several PRs shows one button per repository, named after it", async () => {
+    const fake = new FakeApi();
+    fake.addTask(fake.addProject().id, {
+      goal: "Con dos PRs",
+      state: "completed",
+      subState: null,
+      prState: "merged",
+      repositories: [
+        taskRepository({
+          slug: "api",
+          prUrl: "https://github.com/acme/api/pull/1",
+          prState: "merged",
+        }),
+        taskRepository({
+          slug: "web",
+          prUrl: "https://github.com/acme/web/pull/2",
+          prState: "merged",
+        }),
+        taskRepository({ slug: "docs" }),
+      ],
+    });
+    renderApp("/completed", fake);
+
+    const row = within(await screen.findByRole("row", { name: /Con dos PRs/ }));
+    expect(row.getByRole("link", { name: "api: PR merged" }).getAttribute("href")).toBe(
+      "https://github.com/acme/api/pull/1",
+    );
+    expect(row.getByRole("link", { name: "web: PR merged" }).getAttribute("href")).toBe(
+      "https://github.com/acme/web/pull/2",
+    );
+    expect(row.getAllByRole("link", { name: /: PR / })).toHaveLength(2);
+  });
+
   it("the PR button carries a decorative external link icon", async () => {
     const fake = new FakeApi();
     fake.addTask(fake.addProject().id, {
       goal: "Con PR",
       state: "completed",
       subState: null,
-      prUrl: "https://github.com/o/r/pull/7",
       prState: "merged",
+      repositories: [taskRepository({ prUrl: "https://github.com/o/r/pull/7", prState: "merged" })],
     });
     renderApp("/completed", fake);
 
@@ -258,8 +291,8 @@ describe("Completed tab", () => {
       goal: "Sin PR",
       state: "completed",
       subState: null,
-      prUrl: null,
       prState: null,
+      repositories: [taskRepository({ prUrl: null, prState: null })],
     });
     renderApp("/completed", fake);
 
@@ -282,8 +315,8 @@ describe("Completed tab", () => {
       fake.addTask(project.id, {
         ...completed,
         goal: "Con open",
-        prUrl: "https://github.com/o/r/pull/1",
         prState: "open",
+        repositories: [taskRepository({ prUrl: "https://github.com/o/r/pull/1", prState: "open" })],
       });
       fake.addTask(project.id, { ...completed, goal: "Con merged", prState: "merged" });
       fake.addTask(project.id, { ...completed, goal: "Con closed", prState: "closed" });
@@ -311,8 +344,10 @@ describe("Completed tab", () => {
           ...completed,
           goal: `Abierta ${String(i).padStart(2, "0")}`,
           updatedAt: newest(i),
-          prUrl: `https://github.com/o/r/pull/${i}`,
           prState: "open",
+          repositories: [
+            taskRepository({ prUrl: `https://github.com/o/r/pull/${i}`, prState: "open" }),
+          ],
         });
       }
       for (let i = 1; i <= restCount; i++) {
@@ -351,8 +386,8 @@ describe("Completed tab", () => {
         goal: "Investigación con PR abierto",
         resultKind: "research",
         result: "# Hallazgos",
-        prUrl: "https://github.com/o/r/pull/9",
         prState: "open",
+        repositories: [taskRepository({ prUrl: "https://github.com/o/r/pull/9", prState: "open" })],
       });
       renderApp("/completed", fake);
 
@@ -454,8 +489,8 @@ describe("Completed tab", () => {
       const task = fake.addTask(project.id, {
         ...completed,
         goal: "Con open",
-        prUrl: "https://github.com/o/r/pull/1",
         prState: "open",
+        repositories: [taskRepository({ prUrl: "https://github.com/o/r/pull/1", prState: "open" })],
       });
       renderApp("/completed", fake);
 

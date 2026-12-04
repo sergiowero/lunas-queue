@@ -19,6 +19,7 @@ const TABLES = [
   "app_settings",
   "events",
   "outbox",
+  "project_repositories",
   "projects",
   "questions",
   "run_subagents",
@@ -26,6 +27,7 @@ const TABLES = [
   "specs",
   "task_dependencies",
   "task_instructions",
+  "task_repositories",
   "tasks",
   "usage_records",
 ];
@@ -189,6 +191,103 @@ describe("migrations", () => {
     expect(new Set(rows.map((r) => r.name)).size).toBe(40);
     // Random, not constant: 40 rows with the same pair would be a broken draw.
     expect(new Set(rows.map((r) => `${r.icon}/${r.color}`)).size).toBeGreaterThan(1);
+  });
+
+  it("the multi-repo migration moves each project's repository and each task's worktree and PR", () => {
+    const { db } = freshDatabase();
+    // Database before migration 0023: the journal is trimmed to the first twenty-three.
+    const previous = mkdtempSync(join(tmpdir(), "lunasq-migrations-"));
+    try {
+      cpSync(migrationsFolder, previous, { recursive: true });
+      const journalFile = join(previous, "meta", "_journal.json");
+      const journal = JSON.parse(readFileSync(journalFile, "utf8")) as { entries: unknown[] };
+      journal.entries = journal.entries.slice(0, 23);
+      writeFileSync(journalFile, JSON.stringify(journal));
+      migrate(db, { migrationsFolder: previous });
+    } finally {
+      rmSync(previous, { recursive: true, force: true });
+    }
+    const sqlite = db.$client;
+    const projectId = crypto.randomUUID();
+    sqlite
+      .prepare(
+        "insert into projects (id, name, repo, base_branch, local_path, test_command, bootstrap, herdr_workspace_id) values (?, 'Alfa', 'acme/Lunas.Queue', 'main', '/r/alfa', 'pnpm test', 'pnpm i', 'w1')",
+      )
+      .run(projectId);
+    const odd = crypto.randomUUID();
+    sqlite
+      .prepare(
+        "insert into projects (id, name, repo, base_branch, local_path) values (?, 'Beta', 'acme/_x', 'dev', '/r/beta')",
+      )
+      .run(odd);
+    const insertTask = sqlite.prepare(
+      "insert into tasks (id, project_id, goal, priority, state, branch, worktree_path, pr_url, pr_state) values (?, ?, 'g', 1, ?, ?, ?, ?, ?)",
+    );
+    const [delivered, working, idle] = [
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+    ];
+    insertTask.run(
+      delivered,
+      projectId,
+      "completed",
+      "lunasq/a",
+      null,
+      "https://github.com/acme/x/pull/1",
+      "merged",
+    );
+    insertTask.run(working, projectId, "in_progress", "lunasq/b", "/wt/b", null, null);
+    insertTask.run(idle, projectId, "draft", null, null, null, null);
+
+    migrateDatabase(db);
+
+    const repos = sqlite
+      .prepare("select * from project_repositories order by local_path")
+      .all() as Record<string, unknown>[];
+    expect(repos).toEqual([
+      expect.objectContaining({
+        id: projectId,
+        project_id: projectId,
+        slug: "lunas.queue",
+        provider: "github",
+        remote: "acme/Lunas.Queue",
+        base_branch: "main",
+        local_path: "/r/alfa",
+        test_command: "pnpm test",
+        bootstrap: "pnpm i",
+        position: 0,
+        herdr_workspace_id: "w1",
+      }),
+      expect.objectContaining({ id: odd, slug: "r_x", base_branch: "dev", test_command: null }),
+    ]);
+    const taskRepos = sqlite
+      .prepare(
+        "select task_id, repository_id, worktree_path, pr_url, pr_state from task_repositories order by worktree_path",
+      )
+      .all();
+    expect(taskRepos).toEqual([
+      {
+        task_id: delivered,
+        repository_id: projectId,
+        worktree_path: null,
+        pr_url: "https://github.com/acme/x/pull/1",
+        pr_state: "merged",
+      },
+      {
+        task_id: working,
+        repository_id: projectId,
+        worktree_path: "/wt/b",
+        pr_url: null,
+        pr_state: null,
+      },
+    ]);
+    expect(
+      sqlite.prepare("select branch, pr_state from tasks where id = ?").get(delivered),
+    ).toEqual({
+      branch: "lunasq/a",
+      pr_state: "merged",
+    });
   });
 
   it("the goal migration renames the task column and rewrites the stored event payloads", () => {

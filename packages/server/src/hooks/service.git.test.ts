@@ -79,7 +79,9 @@ async function setup() {
     projects: new ProjectRepository(db),
     tasks: new TaskWorktreeRepository(db),
     worktrees: {
-      ensure: async () => ({
+      ensure: async (_taskId: string, repositoryId: string) => ({
+        repositoryId,
+        slug: "repo",
         branch,
         path: wtPath,
         workspaceId: workspace.workspaceId,

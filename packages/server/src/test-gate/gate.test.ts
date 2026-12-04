@@ -45,6 +45,8 @@ async function setup(opts: { runner?: ProcessRunner; timeoutMs?: number } = {}) 
   const { workspace, rootPaneId } = await herdr.ensureWorkspace({ cwd: wt.dir, label: "wt" });
   const worktrees = {
     ensure: vi.fn(async () => ({
+      repositoryId: project.repositoryId,
+      slug: "repo",
       branch: "lunasq/t",
       path: wt.dir,
       workspaceId: workspace.workspaceId,
@@ -70,6 +72,8 @@ async function setup(opts: { runner?: ProcessRunner; timeoutMs?: number } = {}) 
   const input = (command: string | null) => ({
     taskId: task.id,
     runId: "run-1",
+    repositoryId: project.repositoryId,
+    repository: "repo",
     worktreePath: wt.dir,
     command,
     trigger: "submit_for_verification" as const,
@@ -91,6 +95,7 @@ describe("PaneTestGate", () => {
       {
         runId: "run-1",
         trigger: "submit_for_verification",
+        repository: "repo",
         command: "echo '1 failed'; exit 1",
         headSha: wt.head,
         exitCode: 1,
@@ -231,6 +236,8 @@ describe("UnavailableTestGate", () => {
     const result = await new UnavailableTestGate().run({
       taskId: "t",
       runId: "r",
+      repositoryId: "repo-1",
+      repository: "repo",
       worktreePath: "/wt",
       command: "pnpm test",
       trigger: "submit_for_verification",

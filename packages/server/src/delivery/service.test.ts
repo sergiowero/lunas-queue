@@ -1,4 +1,4 @@
-import { FakeGit } from "@lunasq/adapters";
+import { FakeGit, FakeGitHub } from "@lunasq/adapters";
 import {
   appendEvent,
   listEvents,
@@ -8,10 +8,11 @@ import {
   TaskPrRepository,
   TaskRepository,
 } from "@lunasq/db";
-import { setTaskPosition } from "@lunasq/db/test-helpers";
+import { insertRepository, insertTaskRepository, setTaskPosition } from "@lunasq/db/test-helpers";
 import { DELIVERY_CONFLICT, TASK_PR_OPENED, TASK_TRANSITIONED } from "@lunasq/schemas";
 import { describe, expect, it } from "vitest";
 import { OutboxPublisher } from "../outbox/publisher.ts";
+import { DeliveryService } from "./service.ts";
 import { subscribeDelivery } from "./subscribe.ts";
 import { BRANCH, deliveryHarness, WORKTREE } from "./test-helpers.ts";
 
@@ -72,7 +73,9 @@ describe("DeliveryService.deliver", () => {
 
     // The task ends up completed with its open PR recorded and the verifier's Run closed.
     expect(h.taskNow()).toMatchObject({ state: "completed", prState: "open" });
-    expect(h.taskNow()?.prUrl).toBe(result.status === "delivered" ? result.prUrl : "");
+    expect(h.taskNow()?.repositories[0]?.prUrl).toBe(
+      result.status === "delivered" ? result.prUrl : "",
+    );
     expect(eventsOf(h, TASK_PR_OPENED)).toHaveLength(1);
     expect(h.closedRuns).toEqual([h.verify.id]);
     expect(new RunRepository(h.db).get(h.verify.id)).toMatchObject({ result: "success" });
@@ -108,7 +111,10 @@ describe("DeliveryService.deliver", () => {
     const result = await h.service.deliver(h.task.id);
 
     expect(result).toMatchObject({ status: "delivered", created: false, prUrl: pr.pr.url });
-    expect(h.taskNow()).toMatchObject({ state: "completed", prUrl: pr.pr.url });
+    expect(h.taskNow()).toMatchObject({
+      state: "completed",
+      repositories: [{ prUrl: pr.pr.url }],
+    });
     // The Run was already closed: it is not closed again.
     expect(h.closedRuns).toEqual([]);
   });
@@ -141,6 +147,7 @@ describe("DeliveryService.deliver", () => {
     expect(event?.payload).toEqual({
       runId: h.verify.id,
       reason: "rebase_conflict",
+      repository: "repo",
       baseBranch: "main",
       files: ["src/a.ts"],
       output: null,
@@ -309,7 +316,10 @@ describe("DeliveryService.deliver", () => {
     const again = await h.service.deliver(h.task.id);
     expect(again).toMatchObject({ status: "delivered", created: false, prUrl: first.prUrl });
     expect(h.github.created).toHaveLength(1);
-    expect(h.taskNow()).toMatchObject({ state: "completed", prUrl: first.prUrl });
+    expect(h.taskNow()).toMatchObject({
+      state: "completed",
+      repositories: [{ prUrl: first.prUrl }],
+    });
   });
 
   it("a blocked before_delivery hook stops the delivery before touching git", async () => {
@@ -373,7 +383,10 @@ describe("DeliveryService.deliver", () => {
     };
 
     expect(await h.service.deliver(h.task.id)).toMatchObject({ status: "escalated" });
-    expect(h.taskNow()).toMatchObject({ state: "needs_human", prUrl: null });
+    expect(h.taskNow()).toMatchObject({
+      state: "needs_human",
+      repositories: [{ prUrl: null }],
+    });
     // The verifier's Run is not left open with the task in needs_human.
     expect(new RunRepository(h.db).get(h.verify.id)?.endedAt).not.toBeNull();
   });
@@ -525,3 +538,138 @@ describe("subscribeDelivery", () => {
 
 void FakeGit;
 void TaskRepository;
+
+describe("DeliveryService with several repositories", () => {
+  const BILLING = "/wt/billing";
+  const WEB = "/wt/web";
+
+  /**
+   * The harness's task also works in `billing` (its own suite) and `web`; the fake GitHub tells the
+   * repositories apart by their checkout.
+   */
+  function threeRepos() {
+    const h = deliveryHarness();
+    const billing = insertRepository(h.db, h.project.id, {
+      slug: "billing",
+      testCommand: "make test",
+    });
+    const web = insertRepository(h.db, h.project.id, { slug: "web" });
+    for (const [repo, path] of [
+      [billing, BILLING],
+      [web, WEB],
+    ] as const) {
+      insertTaskRepository(h.db, h.task.id, repo.id, { worktreePath: path });
+      h.git.addCheckout(path, { branch: "main", tree: { "README.md": { content: "repo\n" } } });
+    }
+    const github = new FakeGitHub({ repoOf: (cwd) => `o/${cwd.split("/").at(-1)}` });
+    const ensured = (repositoryId: string, slug: string, path: string) => ({
+      repositoryId,
+      slug,
+      path,
+      branch: BRANCH,
+      workspaceId: "w",
+      rootPaneId: "p",
+      created: false,
+    });
+    const service = new DeliveryService({
+      ...h.deps,
+      github,
+      worktrees: {
+        ensureTask: async () => ({
+          repositories: [
+            ensured(h.project.repositoryId, "repo", WORKTREE),
+            ensured(billing.id, "billing", BILLING),
+            ensured(web.id, "web", WEB),
+          ],
+        }),
+      },
+    });
+    /** A commit of the agent in the repository's worktree. */
+    const commitIn = async (path: string, file: string) => {
+      h.git.writeWorkingFile(path, file);
+      await h.git.commitAll({ cwd: path, message: `feat: ${file}`, trailers: {} });
+    };
+    return { h, billing, web, github, service, commitIn };
+  }
+
+  it("opens one PR per repository with commits, linked to each other, and none for the rest", async () => {
+    const { h, billing, web, github, service, commitIn } = threeRepos();
+    await commitIn(WORKTREE, "src/order.ts");
+    await commitIn(BILLING, "src/invoice.ts");
+
+    const result = await service.deliver(h.task.id);
+
+    const urls = ["https://github.com/o/tarea/pull/1", "https://github.com/o/billing/pull/2"];
+    expect(result).toEqual({ status: "delivered", prUrl: urls[0], prUrls: urls, created: true });
+    expect(github.created.map((c) => c.cwd)).toEqual([WORKTREE, BILLING]);
+    // Each body links the other PR.
+    expect(github.bodies.get(urls[0] as string)).toContain(`- \`billing\`: ${urls[1]}`);
+    expect(github.bodies.get(urls[1] as string)).toContain(`- \`repo\`: ${urls[0]}`);
+    // Each repository with commits runs its own suite; web has no diff and is not tested.
+    expect(h.testGate.calls.map((c) => [c.repository, c.command])).toEqual([
+      ["repo", "pnpm test"],
+      ["billing", "make test"],
+    ]);
+    expect(h.taskNow()).toMatchObject({ state: "completed", prState: "open" });
+    expect(h.taskNow()?.repositories).toMatchObject([
+      { slug: "repo", prUrl: urls[0], prState: "open" },
+      { repositoryId: billing.id, prUrl: urls[1], prState: "open" },
+      { repositoryId: web.id, prUrl: null, prState: null },
+    ]);
+    expect(h.git.remoteBranch(WEB, BRANCH)).toBeNull();
+    // after_delivery runs once per PR, in its repository.
+    expect(
+      h.hooks.calls
+        .filter((c) => c.point === "after_delivery")
+        .map((c) => [c.repositoryId, c.prUrl]),
+    ).toEqual([
+      [h.project.repositoryId, urls[0]],
+      [billing.id, urls[1]],
+    ]);
+  });
+
+  it("a conflict in one repository sends the task back naming it, without any PR", async () => {
+    const { h, github, service, commitIn } = threeRepos();
+    await commitIn(WORKTREE, "src/order.ts");
+    await commitIn(BILLING, "src/invoice.ts");
+    h.git.pushToRemote(BILLING, "main", {
+      "README.md": { content: "repo\n" },
+      "src/invoice.ts": { content: "otra versión\n" },
+    });
+
+    const result = await service.deliver(h.task.id);
+
+    expect(result).toEqual({ status: "conflict", reason: "rebase_conflict" });
+    expect(eventsOf(h, DELIVERY_CONFLICT)[0]?.payload).toMatchObject({
+      reason: "rebase_conflict",
+      repository: "billing",
+      files: ["src/invoice.ts"],
+    });
+    expect(github.created).toEqual([]);
+  });
+
+  it("does not open another PR in a repository whose PR is already merged", async () => {
+    const { h, billing, github, service, commitIn } = threeRepos();
+    await commitIn(WORKTREE, "src/order.ts");
+    // billing's PR was squash-merged; its branch still has the commits that the squash replaced.
+    await commitIn(BILLING, "src/invoice.ts");
+    insertTaskRepository(h.db, h.task.id, billing.id, {
+      prUrl: "https://github.com/o/billing/pull/9",
+      prState: "merged",
+    });
+
+    const result = await service.deliver(h.task.id);
+
+    expect(result).toMatchObject({ status: "delivered" });
+    expect(github.created.map((c) => c.cwd)).toEqual([WORKTREE]);
+    expect(h.git.remoteBranch(BILLING, BRANCH)).toBeNull();
+  });
+
+  it("escalates when no repository has commits", async () => {
+    const { h, github, service } = threeRepos();
+    const result = await service.deliver(h.task.id);
+    expect(result).toMatchObject({ status: "escalated" });
+    expect(h.taskNow()).toMatchObject({ state: "needs_human" });
+    expect(github.created).toEqual([]);
+  });
+});

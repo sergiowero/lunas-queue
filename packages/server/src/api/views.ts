@@ -59,29 +59,35 @@ async function readWorktree(worktreePath: string, taskId: string): Promise<strin
  */
 async function findEvidence(deps: ViewDeps, task: Task): Promise<TaskEvidence | null> {
   const file = evidenceFile(task.id);
-  if (task.worktreePath) {
-    const markdown = await readWorktree(task.worktreePath, task.id);
+  // Every worktree of the task carries the same file (evidence/service.ts).
+  for (const { worktreePath } of task.repositories) {
+    if (!worktreePath) continue;
+    const markdown = await readWorktree(worktreePath, task.id);
     if (markdown !== undefined) {
-      return { source: "worktree", path: join(task.worktreePath, file), markdown };
+      return { source: "worktree", path: join(worktreePath, file), markdown };
     }
   }
   const project = deps.projects.get(task.projectId);
   if (!project) return null;
-  const candidates: { source: "branch" | "base"; ref: string }[] = [];
-  if (task.branch) {
-    candidates.push({ source: "branch", ref: `origin/${task.branch}` });
-    candidates.push({ source: "branch", ref: task.branch });
-  }
-  if (task.prState === "merged") {
-    candidates.push({ source: "base", ref: `origin/${project.baseBranch}` });
-  }
-  for (const { source, ref } of candidates) {
-    try {
-      const commit = await deps.git.resolveCommit({ cwd: project.localPath, ref });
-      const content = await deps.git.readFile({ cwd: project.localPath, commit, path: file });
-      if (content) return { source, path: `${ref}:${file}`, markdown: content.toString("utf8") };
-    } catch (error) {
-      if (!isGitError(error)) throw error;
+  for (const taskRepo of task.repositories) {
+    const repo = project.repositories.find((r) => r.id === taskRepo.repositoryId);
+    if (!repo) continue;
+    const candidates: { source: "branch" | "base"; ref: string }[] = [];
+    if (task.branch) {
+      candidates.push({ source: "branch", ref: `origin/${task.branch}` });
+      candidates.push({ source: "branch", ref: task.branch });
+    }
+    if (taskRepo.prState === "merged") {
+      candidates.push({ source: "base", ref: `origin/${repo.baseBranch}` });
+    }
+    for (const { source, ref } of candidates) {
+      try {
+        const commit = await deps.git.resolveCommit({ cwd: repo.localPath, ref });
+        const content = await deps.git.readFile({ cwd: repo.localPath, commit, path: file });
+        if (content) return { source, path: `${ref}:${file}`, markdown: content.toString("utf8") };
+      } catch (error) {
+        if (!isGitError(error)) throw error;
+      }
     }
   }
   return null;

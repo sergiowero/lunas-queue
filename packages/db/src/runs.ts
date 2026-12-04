@@ -30,7 +30,9 @@ import {
   SchedulablePhase,
   type SchedulerConfig,
   type StatePosition,
+  TASK_REPOSITORY_ADDED,
   TASK_TRANSITIONED,
+  TaskRepositoryAddedPayload,
   VERDICT_RECORDED,
   VerdictRecordedPayload,
 } from "@lunasq/schemas";
@@ -901,6 +903,19 @@ export function appendChecklist(
 ): void {
   const payload = ChecklistUpdatedPayload.parse({ runId, items });
   appendEvent(db, { taskId, type: CHECKLIST_UPDATED, actor: "agent", payload });
+}
+
+export function appendRepositoryAdded(
+  db: Writer,
+  taskId: string,
+  payload: TaskRepositoryAddedPayload,
+): void {
+  appendEvent(db, {
+    taskId,
+    type: TASK_REPOSITORY_ADDED,
+    actor: "agent",
+    payload: TaskRepositoryAddedPayload.parse(payload),
+  });
 }
 
 export function latestChecklist(db: Reader, taskId: string): ChecklistItem[] | null {

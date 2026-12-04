@@ -54,7 +54,7 @@ describe("ClaudeTranscriptSource", () => {
   it("reads the Run session's transcript from the project directory", async () => {
     writeSession(worktree, "sess-1", '{"type":"user"}\n');
     const source = new ClaudeTranscriptSource({ claudeDir });
-    const [main] = await source.forRun({ run: run(), worktreePath: worktree, subagents: [] });
+    const [main] = await source.forRun({ run: run(), cwd: worktree, subagents: [] });
     expect(main).toEqual({ title: "Agent session", jsonl: '{"type":"user"}\n' });
   });
 
@@ -75,7 +75,7 @@ describe("ClaudeTranscriptSource", () => {
       });
       const out = await source.forRun({
         run: run({ agentKind: "copilot" }),
-        worktreePath: worktree,
+        cwd: worktree,
         subagents: [
           subagent({
             agentId,
@@ -102,7 +102,7 @@ describe("ClaudeTranscriptSource", () => {
       });
       const out = await source.forRun({
         run: run({ agentKind: "copilot" }),
-        worktreePath: worktree,
+        cwd: worktree,
         subagents: [
           subagent({
             agentId: "copilot-session-2",
@@ -130,7 +130,7 @@ describe("ClaudeTranscriptSource", () => {
       });
       const out = await source.forRun({
         run: run({ agentKind: "codex" }),
-        worktreePath: worktree,
+        cwd: worktree,
         subagents: [
           subagent({
             agentId,
@@ -162,7 +162,7 @@ describe("ClaudeTranscriptSource", () => {
 
     const out = await source.forRun({
       run: run({ agentKind: "opencode" }),
-      worktreePath: worktree,
+      cwd: worktree,
       subagents: [subagent({ agentId, stoppedAt: new Date(), transcriptPath: transcript })],
     });
 
@@ -175,7 +175,7 @@ describe("ClaudeTranscriptSource", () => {
 
   it("warns if it does not find the session's transcript", async () => {
     const source = new ClaudeTranscriptSource({ claudeDir });
-    const [main] = await source.forRun({ run: run(), worktreePath: worktree, subagents: [] });
+    const [main] = await source.forRun({ run: run(), cwd: worktree, subagents: [] });
     expect(main?.jsonl).toBeNull();
     expect(main?.note).toMatch(/not found/);
   });
@@ -184,7 +184,7 @@ describe("ClaudeTranscriptSource", () => {
     const source = new ClaudeTranscriptSource({ claudeDir });
     const [main] = await source.forRun({
       run: run({ agentSession: null }),
-      worktreePath: worktree,
+      cwd: worktree,
       subagents: [],
     });
     expect(main?.note).toMatch(/without an agent session/);
@@ -197,7 +197,7 @@ describe("ClaudeTranscriptSource", () => {
     symlinkSync(real, link);
     writeSession(real, "sess-1", "real\n");
     const source = new ClaudeTranscriptSource({ claudeDir });
-    const [main] = await source.forRun({ run: run(), worktreePath: link, subagents: [] });
+    const [main] = await source.forRun({ run: run(), cwd: link, subagents: [] });
     expect(main?.jsonl).toBe("real\n");
   });
 
@@ -207,7 +207,7 @@ describe("ClaudeTranscriptSource", () => {
     const source = new ClaudeTranscriptSource({ claudeDir });
     const out = await source.forRun({
       run: run(),
-      worktreePath: worktree,
+      cwd: worktree,
       subagents: [subagent({ transcriptPath: path })],
     });
     expect(out[1]).toEqual({
@@ -222,7 +222,7 @@ describe("ClaudeTranscriptSource", () => {
     const source = new ClaudeTranscriptSource({ claudeDir });
     const out = await source.forRun({
       run: run(),
-      worktreePath: worktree,
+      cwd: worktree,
       subagents: [subagent({ transcriptPath: secret })],
     });
     expect(out[1]?.jsonl).toBeNull();
@@ -238,7 +238,7 @@ describe("ClaudeTranscriptSource", () => {
     const source = new ClaudeTranscriptSource({ claudeDir });
     const out = await source.forRun({
       run: run(),
-      worktreePath: worktree,
+      cwd: worktree,
       subagents: [
         subagent({ agentId: "a", transcriptPath: other }),
         subagent({ agentId: "b", transcriptPath: own }),
@@ -258,7 +258,7 @@ describe("ClaudeTranscriptSource", () => {
     const source = new ClaudeTranscriptSource({ claudeDir });
     const out = await source.forRun({
       run: run(),
-      worktreePath: worktree,
+      cwd: worktree,
       subagents: [subagent({ transcriptPath: join(dir, "agent-1.jsonl") })],
     });
     expect(out[1]?.jsonl).toBeNull();
@@ -268,7 +268,7 @@ describe("ClaudeTranscriptSource", () => {
     const source = new ClaudeTranscriptSource({ claudeDir });
     const out = await source.forRun({
       run: run(),
-      worktreePath: worktree,
+      cwd: worktree,
       subagents: [
         subagent({ agentId: "a" }),
         subagent({ agentId: "b", transcriptPath: join(claudeDir, "projects", "x", "no.jsonl") }),
@@ -281,7 +281,7 @@ describe("ClaudeTranscriptSource", () => {
   it("does not read files larger than the maximum", async () => {
     writeSession(worktree, "sess-1", "x".repeat(100));
     const source = new ClaudeTranscriptSource({ claudeDir, maxBytes: 10 });
-    const [main] = await source.forRun({ run: run(), worktreePath: worktree, subagents: [] });
+    const [main] = await source.forRun({ run: run(), cwd: worktree, subagents: [] });
     expect(main?.jsonl).toBeNull();
     expect(main?.note).toMatch(/too large/);
   });

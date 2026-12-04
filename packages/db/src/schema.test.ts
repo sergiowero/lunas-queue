@@ -710,14 +710,22 @@ describe("runs", () => {
         )
         .run();
       const before = db.$client.prepare("select * from projects where id = 'p1'").get();
+      // Up to the migration before multi-repo projects, which moves those columns out of projects.
+      const full = JSON.parse(
+        readFileSync(join(migrationsFolder, "meta", "_journal.json"), "utf8"),
+      );
+      const multiRepo = full.entries.findIndex((e: { tag: string }) => e.tag === "0023_multi_repo");
+      journal.entries = full.entries.slice(0, multiRepo);
+      writeFileSync(journalFile, JSON.stringify(journal));
+      const upToIcon = () => migrate(db, { migrationsFolder: previous });
 
-      migrateDatabase(db);
+      upToIcon();
 
       const after = db.$client.prepare("select * from projects where id = 'p1'").get();
       expect(after).toEqual({ ...(before as object), icon: null, color: null });
 
       // Running it again changes nothing.
-      migrateDatabase(db);
+      upToIcon();
       expect(db.$client.prepare("select * from projects where id = 'p1'").get()).toEqual(after);
     } finally {
       rmSync(previous, { recursive: true, force: true });

@@ -14,7 +14,7 @@ import {
   SpecContent,
   type SpecDiff,
   SpecVersionCreatedPayload,
-  Task,
+  type Task,
 } from "@lunasq/schemas";
 import { and, asc, desc, eq } from "drizzle-orm";
 import type { LunasqDatabase } from "./client.ts";
@@ -26,6 +26,7 @@ import {
   type TransitionTaskErrorCode,
   type Tx,
 } from "./task-transitions.ts";
+import { withRepositories } from "./tasks.ts";
 
 export type SpecErrorCode =
   | TransitionTaskErrorCode
@@ -78,6 +79,7 @@ function toSpec(row: Row): Spec {
       requirements: row.requirements,
       criteria: row.acceptanceCriteria,
       taskList: row.taskList,
+      ...(row.repositories !== null && { repositories: row.repositories }),
     },
     approval: row.approval,
     createdBy: row.createdBy,
@@ -98,6 +100,7 @@ const contentColumns = (content: SpecContent) => ({
   requirements: content.requirements,
   acceptanceCriteria: content.criteria,
   taskList: content.taskList,
+  repositories: content.repositories ?? null,
 });
 
 function taskExists(db: Reader, taskId: string): boolean {
@@ -318,7 +321,7 @@ export class SpecRepository {
     return {
       ok: true,
       spec: "content" in spec ? spec : toSpec(spec),
-      task: Task.parse(result.task),
+      task: withRepositories(tx, [result.task])[0] as Task,
     };
   }
 

@@ -36,6 +36,7 @@ import {
   type Handoff,
   type Project,
   parseHandoff,
+  type ProjectRepository as RepositoryConfig,
   type RunResult,
   TASK_TRANSITIONED,
 } from "@lunasq/schemas";
@@ -45,7 +46,8 @@ import { KeyedLock } from "../worktrees/keyed-lock.ts";
 import type { EnsuredWorktree } from "../worktrees/service.ts";
 
 export type DeliveryResult =
-  | { status: "delivered"; prUrl: string; created: boolean }
+  /** prUrls: one per repository with commits, in the project's order; prUrl is the first. */
+  | { status: "delivered"; prUrl: string; prUrls: string[]; created: boolean }
   /** The task went back to in_progress (or escalated, if there have been too many conflicts). */
   | { status: "conflict"; reason: DeliveryConflictReason }
   /** A hook with block policy stopped the delivery; HookService already escalated the task. */
@@ -62,19 +64,24 @@ export interface DeliveryServiceDeps {
     GitAdapter,
     "fetch" | "rebase" | "listCommits" | "addTrailers" | "push" | "resolveCommit"
   >;
-  github: Pick<GitHubAdapter, "createPr" | "addLabels">;
+  github: Pick<GitHubAdapter, "createPr" | "addLabels" | "updatePrBody">;
   hooks: PhaseHooks;
   testGate: TestGate;
-  /** WorktreeService.ensure: the delivery runs in the task's worktree. */
-  worktrees: { ensure(taskId: string): Promise<EnsuredWorktree> };
+  /** WorktreeService.ensureTask: the delivery runs in the task's worktrees. */
+  worktrees: {
+    ensureTask(taskId: string, phase: "deliver"): Promise<{ repositories: EnsuredWorktree[] }>;
+  };
   /** PhaseDispatcher: closes the Run, its pane and leaves the evidence section. */
   runs: {
     closeRun(runId: string, input: { result: RunResult; failureReason?: string }): Promise<unknown>;
   };
   /** EvidenceService: without it, the evidence file does not travel in the PR. */
-  evidence?: { commit(taskId: string): Promise<string | null> };
+  evidence?: { commit(taskId: string, repositoryId: string): Promise<string | null> };
   remote?: string;
 }
+
+/** A repository of the task whose branch has commits: it gets a PR. */
+type Target = { worktree: EnsuredWorktree; repo: RepositoryConfig; onto: string };
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -179,67 +186,95 @@ export class DeliveryService {
   }): Promise<DeliveryResult> {
     const { taskId, run, project } = ctx;
     const { git, github, testGate } = this.#deps;
-    const base = project.baseBranch;
-    const worktree = await this.#deps.worktrees.ensure(taskId);
+    const { repositories } = await this.#deps.worktrees.ensureTask(taskId, "deliver");
 
     await this.#hook(taskId, run, "before_delivery");
 
-    // Closes of earlier Runs (e.g. implementation's) leave new sections in the
-    // evidence file. If the project tracks it, those edits dirty the worktree and the
-    // rebase fails with «You have unstaged changes»: they are committed before integrating the base. The
-    // delivery calls it again after closing the verifier's Run, so its section also
-    // travels in the PR.
-    await this.#deps.evidence?.commit(taskId);
-
-    // Integrating the base: a conflict is not resolved here, the implementer resolves it.
-    await git.fetch({ cwd: worktree.path, remote: this.#remote, branch: base });
-    const onto = `${this.#remote}/${base}`;
-    const rebase = await git.rebase({ cwd: worktree.path, onto });
-    if (rebase.status === "conflict") {
-      return this.#conflict(ctx, { reason: "rebase_conflict", files: rebase.files, output: null });
+    // Only the repositories whose branch has commits on top of their base get a PR; the
+    // others are released without one (docs/decisions/multi-repo-projects.md).
+    const changed: Target[] = [];
+    // A repository whose PR was already merged is done: a delivery after a conflict in another
+    // repository's PR must not open a second one with what is left (the squashed commits).
+    const merged = new Set(
+      this.#tasks
+        .get(taskId)
+        ?.repositories.filter((r) => r.prState === "merged")
+        .map((r) => r.repositoryId),
+    );
+    for (const worktree of repositories) {
+      const repo = project.repositories.find((r) => r.id === worktree.repositoryId);
+      if (!repo || merged.has(repo.id)) continue;
+      await git.fetch({ cwd: worktree.path, remote: this.#remote, branch: repo.baseBranch });
+      const onto = `${this.#remote}/${repo.baseBranch}`;
+      const commits = await git.listCommits({ cwd: worktree.path, base: onto });
+      if (commits.length > 0) changed.push({ worktree, repo, onto });
     }
-
-    // LunasQ-Task and LunasQ-Run trailers on each branch commit.
-    const commits = await git.listCommits({ cwd: worktree.path, base: onto });
-    await git.addTrailers({
-      cwd: worktree.path,
-      base: onto,
-      trailers: commitTrailers({
+    if (changed.length === 0) {
+      return this.#escalate(
         taskId,
-        commits,
-        runs: this.#runs.forTask(taskId),
-        fallbackRunId: run.id,
-      }),
-    });
+        run,
+        "delivery_failed",
+        "no repository of the task has commits",
+      );
+    }
+    const conflictCtx = { ...ctx, changed };
 
-    // Final suite on what is going to be published.
-    const gate = await testGate.run({
-      taskId,
-      runId: run.id,
-      worktreePath: worktree.path,
-      command: project.testCommand,
-      trigger: "delivery",
-    });
-    if (!gate.passed) {
-      return this.#conflict(ctx, {
-        reason: "tests_failed",
-        files: [],
-        output: tailOf(gate.output, DELIVERY_OUTPUT_LIMIT),
+    for (const target of changed) {
+      const { worktree, repo, onto } = target;
+      // Closes of earlier Runs (e.g. implementation's) leave new sections in the
+      // evidence file. If the project tracks it, those edits dirty the worktree and the
+      // rebase fails with «You have unstaged changes»: they are committed before integrating the base. The
+      // delivery calls it again after closing the verifier's Run, so its section also
+      // travels in the PR.
+      await this.#deps.evidence?.commit(taskId, repo.id);
+
+      // Integrating the base: a conflict is not resolved here, the implementer resolves it.
+      const rebase = await git.rebase({ cwd: worktree.path, onto });
+      if (rebase.status === "conflict") {
+        return this.#conflict(conflictCtx, target, {
+          reason: "rebase_conflict",
+          files: rebase.files,
+          output: null,
+        });
+      }
+
+      // LunasQ-Task and LunasQ-Run trailers on each branch commit.
+      const commits = await git.listCommits({ cwd: worktree.path, base: onto });
+      await git.addTrailers({
+        cwd: worktree.path,
+        base: onto,
+        trailers: commitTrailers({
+          taskId,
+          commits,
+          runs: this.#runs.forTask(taskId),
+          fallbackRunId: run.id,
+        }),
       });
+
+      // Final suite on what is going to be published.
+      const gate = await testGate.run({
+        taskId,
+        runId: run.id,
+        repositoryId: repo.id,
+        repository: repo.slug,
+        worktreePath: worktree.path,
+        command: repo.testCommand,
+        trigger: "delivery",
+      });
+      if (!gate.passed) {
+        return this.#conflict(conflictCtx, target, {
+          reason: "tests_failed",
+          files: [],
+          output: tailOf(gate.output, DELIVERY_OUTPUT_LIMIT),
+        });
+      }
     }
 
-    // The Run is closed before the push so its evidence section travels in the PR.
+    // The Run is closed before the push so its evidence section travels in the PRs.
     await this.#closeRun(run, "success");
-    await this.#deps.evidence?.commit(taskId);
 
-    await git.push({ cwd: worktree.path, remote: this.#remote, branch: worktree.branch });
-
-    const { pr, created } = await github.createPr({
-      cwd: worktree.path,
-      head: worktree.branch,
-      base,
-      title: prTitle(ctx.goal, ctx.title),
-      body: prBody({
+    const bodyOf = (repo: RepositoryConfig, related: { repository: string; url: string }[]) =>
+      prBody({
         taskId,
         runId: run.id,
         goal: ctx.goal,
@@ -247,26 +282,59 @@ export class DeliveryService {
         criteria: ctx.spec.content.criteria,
         verification: ctx.verification.body,
         evidencePath: evidencePath(taskId),
-        baseBranch: base,
-      }),
-    });
-    // The label is for prioritizing review: if it fails, the PR is still valid.
-    await github
-      .addLabels({
-        cwd: worktree.path,
-        url: pr.url,
-        labels: [riskPrLabel(ctx.verification.body.riskLabel)],
-      })
-      .catch(() => undefined);
-    // Repeating the registration of the same open PR writes nothing; another open PR throws TaskPrError.
-    this.#prs.recordPrOpened(taskId, pr.url);
-
-    // A hook that commits (HookService includes its changes in a commit) leaves HEAD ahead of
-    // what was published: a second push carries them to the PR.
-    const published = await git.resolveCommit({ cwd: worktree.path, ref: "HEAD" });
-    await this.#hook(taskId, run, "after_delivery", pr.url);
-    if ((await git.resolveCommit({ cwd: worktree.path, ref: "HEAD" })) !== published) {
+        baseBranch: repo.baseBranch,
+        relatedPrs: related,
+      });
+    const opened: { target: Target; url: string }[] = [];
+    let created = false;
+    for (const target of changed) {
+      const { worktree, repo } = target;
+      await this.#deps.evidence?.commit(taskId, repo.id);
       await git.push({ cwd: worktree.path, remote: this.#remote, branch: worktree.branch });
+      const result = await github.createPr({
+        cwd: worktree.path,
+        head: worktree.branch,
+        base: repo.baseBranch,
+        title: prTitle(ctx.goal, ctx.title),
+        body: bodyOf(repo, []),
+      });
+      created ||= result.created;
+      // The label is for prioritizing review: if it fails, the PR is still valid.
+      await github
+        .addLabels({
+          cwd: worktree.path,
+          url: result.pr.url,
+          labels: [riskPrLabel(ctx.verification.body.riskLabel)],
+        })
+        .catch(() => undefined);
+      // Repeating the registration of the same open PR writes nothing; another open PR throws TaskPrError.
+      this.#prs.recordPrOpened(taskId, repo.id, result.pr.url);
+      opened.push({ target, url: result.pr.url });
+    }
+
+    // With several PRs, each one links the others: they are reviewed and merged together.
+    if (opened.length > 1) {
+      for (const { target, url } of opened) {
+        const related = opened
+          .filter((o) => o.url !== url)
+          .map((o) => ({ repository: o.target.repo.slug, url: o.url }));
+        await github.updatePrBody({
+          cwd: target.worktree.path,
+          url,
+          body: bodyOf(target.repo, related),
+        });
+      }
+    }
+
+    for (const { target, url } of opened) {
+      // A hook that commits (HookService includes its changes in a commit) leaves HEAD ahead of
+      // what was published: a second push carries them to the PR.
+      const { worktree, repo } = target;
+      const published = await git.resolveCommit({ cwd: worktree.path, ref: "HEAD" });
+      await this.#hook(taskId, run, "after_delivery", { prUrl: url, repositoryId: repo.id });
+      if ((await git.resolveCommit({ cwd: worktree.path, ref: "HEAD" })) !== published) {
+        await git.push({ cwd: worktree.path, remote: this.#remote, branch: worktree.branch });
+      }
     }
 
     const facts = deliveryFacts({
@@ -283,7 +351,8 @@ export class DeliveryService {
     if (!passed.ok) {
       throw new Error(`verdict_pass rejected: ${passed.error.code}: ${passed.error.message}`);
     }
-    return { status: "delivered", prUrl: pr.url, created };
+    const prUrls = opened.map((o) => o.url);
+    return { status: "delivered", prUrl: prUrls[0] as string, prUrls, created };
   }
 
   /** Last saved implementation handoff, to check that each criterion has tests. */
@@ -299,14 +368,9 @@ export class DeliveryService {
     taskId: string,
     run: RunRow,
     point: "before_delivery" | "after_delivery",
-    prUrl?: string,
+    pr?: { prUrl: string; repositoryId: string },
   ) {
-    const result = await this.#deps.hooks.run({
-      taskId,
-      point,
-      runId: run.id,
-      ...(prUrl !== undefined && { prUrl }),
-    });
+    const result = await this.#deps.hooks.run({ taskId, point, runId: run.id, ...pr });
     if (result.outcome !== "blocked") return;
     if (!result.escalated) {
       this.#escalateTask(taskId, "hook_failed", result.error ?? `point ${point} blocked`);
@@ -320,7 +384,8 @@ export class DeliveryService {
    * the project allows, it escalates instead of repeating the cycle.
    */
   async #conflict(
-    ctx: { taskId: string; run: RunRow; project: Project },
+    ctx: { taskId: string; run: RunRow; project: Project; changed: Target[] },
+    target: Target,
     detail: { reason: DeliveryConflictReason; files: string[]; output: string | null },
   ): Promise<DeliveryResult> {
     const { taskId, run, project } = ctx;
@@ -341,11 +406,14 @@ export class DeliveryService {
     // Its evidence section was just written: committing it leaves the worktree clean so
     // the implementer can integrate the base without a `git rebase` failing from
     // uncommitted changes in the tracked file.
-    await this.#deps.evidence?.commit(taskId).catch(() => undefined);
+    for (const { repo } of ctx.changed) {
+      await this.#deps.evidence?.commit(taskId, repo.id).catch(() => undefined);
+    }
     const payload: DeliveryConflictPayload = {
       runId: run.id,
       reason: detail.reason,
-      baseBranch: project.baseBranch,
+      repository: target.repo.slug,
+      baseBranch: target.repo.baseBranch,
       files: detail.files,
       output: detail.output,
     };
@@ -394,8 +462,8 @@ export class DeliveryService {
   ): Promise<DeliveryResult> {
     // The Run is not left open with the task in needs_human; "cancelled" does not count as a failure.
     if (!this.#runs.get(run.id)?.endedAt) {
+      // The evidence stays uncommitted in the worktrees: the next delivery commits it where it gets a PR.
       await this.#closeRun(run, "cancelled", `delivery_failed: ${note}`).catch(() => undefined);
-      await this.#deps.evidence?.commit(taskId).catch(() => undefined);
     }
     this.#escalateTask(taskId, reason, note);
     return { status: "escalated", error: note };

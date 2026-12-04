@@ -21,6 +21,7 @@ import { cappedTaskLabel, fullLabelTitle } from "../lib/format.ts";
 import { useT } from "../lib/i18n.ts";
 import { queries } from "../lib/queries.ts";
 import { useProjectFilter, useTabFilters } from "../lib/tab-filters.tsx";
+import { taskPrs } from "../lib/task-prs.ts";
 
 type Row = Json<Task>;
 const column = createColumnHelper<Row>();
@@ -111,18 +112,26 @@ export function CompletedPage() {
         cell: (cell) => {
           const task = cell.row.original;
           const label = task.resultKind ? t.resultKind[task.resultKind] : (task.prState ?? "—");
-          return task.prUrl ? (
-            <a
-              href={task.prUrl}
-              target="_blank"
-              rel="noreferrer"
-              className={buttonVariants({ variant: "outline", size: "sm" })}
-            >
-              {t.completedPage.prButton(label)}
-              <ExternalLinkIcon />
-            </a>
-          ) : (
-            label
+          const prs = taskPrs(task);
+          if (prs.length === 0) return label;
+          // One button per repository's PR, named after the repository when there are several.
+          return (
+            <div className="flex flex-wrap gap-1.5">
+              {prs.map((pr) => (
+                <a
+                  key={pr.repositoryId}
+                  href={pr.prUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={buttonVariants({ variant: "outline", size: "sm" })}
+                >
+                  {prs.length > 1
+                    ? t.completedPage.prButtonOf(pr.slug, pr.prState ?? "—")
+                    : t.completedPage.prButton(label)}
+                  <ExternalLinkIcon />
+                </a>
+              ))}
+            </div>
           );
         },
       }),

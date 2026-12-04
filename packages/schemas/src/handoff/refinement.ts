@@ -41,6 +41,13 @@ export const specContentShape = {
   requirements: list(Text, 50).min(1),
   criteria: list(AcceptanceCriterion, 50).min(1),
   taskList: list(SpecTask).min(1),
+  /**
+   * Slugs of the project's repositories the change touches (docs/decisions/multi-repo-projects.md):
+   * implementation creates a worktree and delivery opens a PR only in those. Omitted means all of them.
+   */
+  repositories: list(z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/), 50)
+    .min(1)
+    .optional(),
 };
 
 /**

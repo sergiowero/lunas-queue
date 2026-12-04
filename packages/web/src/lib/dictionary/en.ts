@@ -320,7 +320,21 @@ export const en: Dictionary = {
     editTitle: "Edit project",
     newTitle: "New project",
     name: "Name",
-    repo: "Repository",
+    repositories: "Repositories",
+    repositoriesHelp:
+      "The first one is the primary. The slug is the repository's folder inside the task's directory.",
+    repositoryN: (n) => `Repository ${n}`,
+    slug: "Slug",
+    remote: "Remote",
+    addRepository: "Add repository",
+    removeRepository: (n) => `Remove repository ${n}`,
+    moveRepositoryUp: (n) => `Move repository ${n} up`,
+    moveRepositoryDown: (n) => `Move repository ${n} down`,
+    remove: "Remove",
+    conflict: {
+      name: "A project with that name already exists.",
+      localPath: "A repository of another project already uses that local path.",
+    },
     baseBranch: "Base branch",
     localPath: "Local path",
     localPathPlaceholder: "/absolute/path/to/repo",
@@ -394,6 +408,10 @@ export const en: Dictionary = {
     instruction_limit: "This task already has the maximum of 50 instructions.",
     profile_in_use: "Projects use the profile, so it cannot be deleted.",
     profile_not_found: "The chosen profile no longer exists.",
+    repository_in_use:
+      "A repository that tasks work in cannot be removed, and a slug cannot change while tasks are in progress. Undo the change or wait for them to finish.",
+    repository_not_found:
+      "One of the repositories no longer exists in the project. Close the form and open it again.",
   },
   columns: {
     task: "Task",
@@ -430,6 +448,7 @@ export const en: Dictionary = {
     emptyRest: "There are no other completed tasks.",
     pr: "PR",
     prButton: (state) => `PR ${state}`,
+    prButtonOf: (slug, state) => `${slug}: PR ${state}`,
     completedAt: "Completed",
   },
   board: {
@@ -445,6 +464,7 @@ export const en: Dictionary = {
     new: "New project",
     empty: "There are no registered projects yet.",
     baseBranch: "base branch:",
+    repositoriesAria: (name) => `Repositories of ${name}`,
     edit: "Edit",
     editAria: (name) => `Edit ${name}`,
     delete: "Delete",
@@ -545,7 +565,9 @@ export const en: Dictionary = {
   hooksPage: {
     title: (name) => `Hooks · ${name}`,
     asIn: "As they are in ",
+    ofRepository: (slug) => ` of the ${slug} repository`,
     changedByPr: ". They are changed by PR in the repo. ",
+    repository: "Repository",
     backToBoard: "Back to the board",
     invalidConfig: "lunasq/hooks/config is invalid, showing the default values: ",
     noHooks: (points) => `No hooks: ${points}.`,
@@ -564,6 +586,10 @@ export const en: Dictionary = {
     branch: "Branch",
     worktree: "Worktree",
     pr: "PR",
+    prAggregate: "PRs (overall)",
+    repositories: "Repositories",
+    worktreeOf: (slug) => `Worktree of ${slug}`,
+    prOf: (slug) => `PR of ${slug}`,
     noPr: "No PR",
     causedBy: "Caused by",
     hold: {

@@ -13,11 +13,13 @@ import { useDocumentTitle } from "../lib/document-title.ts";
 import { BOARD_STATES, cappedTaskLabel, fullLabelTitle } from "../lib/format.ts";
 import { useT } from "../lib/i18n.ts";
 import { queries } from "../lib/queries.ts";
+import { taskPrs } from "../lib/task-prs.ts";
 
 const route = getRouteApi("/projects/$projectId");
 
 function TaskCard({ task }: { task: Json<Task> }) {
   const t = useT();
+  const prs = taskPrs(task);
   return (
     <li className="flex flex-col gap-2 rounded-lg border border-border bg-surface p-3 text-sm shadow-xs transition-[border-color,box-shadow] duration-200 hover:border-border-strong hover:shadow-sm">
       <div className="flex items-baseline gap-2">
@@ -40,15 +42,20 @@ function TaskCard({ task }: { task: Json<Task> }) {
           </Badge>
         ))}
       </div>
-      {task.prUrl && (
-        <a
-          href={task.prUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="text-xs text-primary-text underline underline-offset-2"
-        >
-          PR {task.prState ?? ""}
-        </a>
+      {prs.length > 0 && (
+        <div className="flex flex-wrap gap-x-3 gap-y-1">
+          {prs.map((pr) => (
+            <a
+              key={pr.repositoryId}
+              href={pr.prUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-xs text-primary-text underline underline-offset-2"
+            >
+              {prs.length > 1 && `${pr.slug}: `}PR {pr.prState ?? ""}
+            </a>
+          ))}
+        </div>
       )}
     </li>
   );
@@ -77,7 +84,9 @@ export function BoardPage() {
           <h1 className="text-2xl font-semibold tracking-tight">
             <ProjectLabel name={project.name} icon={project.icon} color={project.color} />
           </h1>
-          <p className="font-mono text-[13px] text-muted-foreground">{project.repo}</p>
+          <p className="font-mono text-[13px] text-muted-foreground">
+            {project.repositories.map((repo) => repo.remote).join(" · ")}
+          </p>
         </div>
         <div className="flex gap-2">
           <Link

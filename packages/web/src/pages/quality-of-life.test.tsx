@@ -2,7 +2,7 @@
 // board counts, run durations, Result links, dialogs that keep edits and empty-state next steps.
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { FakeApi } from "../../test/fake-api.ts";
+import { FakeApi, taskRepository } from "../../test/fake-api.ts";
 import { renderApp } from "../../test/render.tsx";
 
 describe("tab title", () => {
@@ -29,9 +29,14 @@ describe("task detail", () => {
     const project = fake.addProject();
     const task = fake.addTask(project.id, {
       branch: "lunasq/abc",
-      worktreePath: "/tmp/wt/abc",
-      prUrl: "https://github.com/o/r/pull/3",
       prState: "open",
+      repositories: [
+        taskRepository({
+          worktreePath: "/tmp/wt/abc",
+          prUrl: "https://github.com/o/r/pull/3",
+          prState: "open",
+        }),
+      ],
     });
     // user-event replaces navigator.clipboard with an in-memory one that readText can check.
     const { user } = renderApp(`/tasks/${task.id}`, fake);

@@ -55,7 +55,7 @@ describe("a consumer reads the configuration without touching the database", () 
     const config = reader.get(projectId);
     if (!config) return null;
     return {
-      cwd: config.localPath,
+      cwd: config.repositories[0]?.localPath,
       profileId: phaseProfileId(config, phase),
       timeoutMs: phaseTimeoutMs(config, phase),
     };

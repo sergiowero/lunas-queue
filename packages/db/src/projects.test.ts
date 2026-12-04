@@ -2,18 +2,26 @@ import { projectConfigReaderContract } from "@lunasq/domain/testing";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { ProjectRepository, ProjectRepositoryError } from "./projects.ts";
-import { events, projects } from "./schema.ts";
+import { events, projectRepositories, projects, taskRepositories, tasks } from "./schema.ts";
 import { insertAgentProfile, insertProject, insertTask, migratedDatabase } from "./test-helpers.ts";
 
 // A phase profile the schema rejects: it is not an id.
 const unsupportedKind = { kind: "gemini" } as unknown as string;
 
-const input = {
-  name: "lunas-queue",
-  repo: "sergiowero/lunas-queue",
+const mainRepo = {
+  slug: "lunas-queue",
+  remote: "sergiowero/lunas-queue",
   baseBranch: "main",
   localPath: "/repos/lunas-queue",
 };
+
+const input = { name: "lunas-queue", repositories: [mainRepo] };
+
+/** `input` with its single repository changed. */
+const withRepo = (overrides: Record<string, unknown>, name = input.name) => ({
+  name,
+  repositories: [{ ...mainRepo, ...overrides }],
+});
 
 function repository() {
   const db = migratedDatabase();
@@ -34,7 +42,16 @@ describe("ProjectRepository.create", () => {
   it("stores the project with defaults and returns it validated", () => {
     const { repo } = repository();
     const project = repo.create(input);
-    expect(project).toMatchObject({ ...input, limits: {}, testCommand: null, bootstrap: null });
+    expect(project).toMatchObject({ name: input.name, limits: {} });
+    expect(project.repositories).toEqual([
+      {
+        ...mainRepo,
+        id: expect.any(String),
+        provider: "github",
+        testCommand: null,
+        bootstrap: null,
+      },
+    ]);
     expect(project.agentProfiles).toEqual({
       refine: null,
       implement: null,
@@ -55,7 +72,7 @@ describe("ProjectRepository.create", () => {
   it("translates a repeated name or path to conflict with the field", () => {
     const { repo } = repository();
     repo.create(input);
-    const byName = errorOf(() => repo.create({ ...input, localPath: "/repos/otra" }));
+    const byName = errorOf(() => repo.create(withRepo({ localPath: "/repos/otra" })));
     expect(byName).toMatchObject({ code: "conflict", field: "name" });
     const byPath = errorOf(() => repo.create({ ...input, name: "otro" }));
     expect(byPath).toMatchObject({ code: "conflict", field: "localPath" });
@@ -87,21 +104,12 @@ describe("ProjectRepository.update", () => {
     const { db, repo } = repository();
     const profile = insertAgentProfile(db);
     const created = repo.create({
-      ...input,
-      testCommand: "pnpm test",
+      ...withRepo({ testCommand: "pnpm test" }),
       agentProfiles: { implement: profile.id },
     });
-    const updated = repo.update(created.id, {
-      baseBranch: "develop",
-      limits: { concurrency: 3 },
-      testCommand: null,
-    });
-    expect(updated).toMatchObject({
-      baseBranch: "develop",
-      limits: { concurrency: 3 },
-      testCommand: null,
-      name: input.name,
-    });
+    const updated = repo.update(created.id, { limits: { concurrency: 3 } });
+    expect(updated).toMatchObject({ limits: { concurrency: 3 }, name: input.name });
+    expect(updated?.repositories).toEqual(created.repositories);
     expect(updated?.agentProfiles.implement).toBe(profile.id);
   });
 
@@ -113,7 +121,7 @@ describe("ProjectRepository.update", () => {
 
   it("returns null if the project does not exist", () => {
     const { repo } = repository();
-    expect(repo.update(crypto.randomUUID(), { baseBranch: "develop" })).toBeNull();
+    expect(repo.update(crypto.randomUUID(), { name: "other" })).toBeNull();
   });
 
   it("rejects a phase profile that is not an id without touching the row", () => {
@@ -128,7 +136,7 @@ describe("ProjectRepository.update", () => {
   it("translates a repeated name to conflict", () => {
     const { repo } = repository();
     repo.create(input);
-    const other = repo.create({ ...input, name: "otro", localPath: "/repos/otro" });
+    const other = repo.create(withRepo({ localPath: "/repos/otro" }, "otro"));
     const error = errorOf(() => repo.update(other.id, { name: input.name }));
     expect(error).toMatchObject({ code: "conflict", field: "name" });
   });
@@ -154,7 +162,14 @@ describe("ProjectRepository.delete", () => {
 
 projectConfigReaderContract("repositorio SQLite", (configs) => {
   const db = migratedDatabase();
-  if (configs.length > 0) db.insert(projects).values(configs).run();
+  for (const { repositories, ...config } of configs) {
+    db.insert(projects).values(config).run();
+    repositories.forEach((repository, position) => {
+      db.insert(projectRepositories)
+        .values({ ...repository, projectId: config.id, position })
+        .run();
+    });
+  }
   return new ProjectRepository(db);
 });
 
@@ -163,7 +178,7 @@ describe("ProjectRepository: review findings", () => {
     const { db, repo } = repository();
     const old = new Date("2020-01-01T00:00:00Z");
     const row = insertProject(db, { createdAt: old, updatedAt: old });
-    const updated = repo.update(row.id, { baseBranch: "develop" });
+    const updated = repo.update(row.id, { name: "renamed" });
     expect(updated?.updatedAt.getTime()).toBeGreaterThan(old.getTime());
     expect(updated?.createdAt).toEqual(old);
   });
@@ -182,11 +197,11 @@ describe("ProjectRepository: review findings", () => {
   it("rolls back the update if the resulting row is not valid", () => {
     const { db, repo } = repository();
     const row = insertProject(db, { agentProfiles: { verify: { kind: "gemini" } } });
-    expect(errorOf(() => repo.update(row.id, { baseBranch: "develop" }))).toMatchObject({
+    expect(errorOf(() => repo.update(row.id, { name: "renamed" }))).toMatchObject({
       code: "invalid_row",
     });
     const [stored] = db.select().from(projects).where(eq(projects.id, row.id)).all();
-    expect(stored?.baseBranch).toBe(row.baseBranch);
+    expect(stored?.name).toBe(row.name);
   });
 
   it("a PATCH can fix the invalid phase of a row", () => {
@@ -208,7 +223,7 @@ describe("ProjectRepository: review findings", () => {
     const { repo } = repository();
     repo.create(input);
     const error = errorOf(() =>
-      repo.create({ ...input, name: "otro", localPath: `${input.localPath}/` }),
+      repo.create(withRepo({ localPath: `${mainRepo.localPath}/` }, "otro")),
     );
     expect(error).toMatchObject({ code: "conflict", field: "localPath" });
   });
@@ -231,7 +246,7 @@ describe("ProjectRepository: agent profiles", () => {
 
     const created = repo.create(input);
     const patch = errorOf(() =>
-      repo.update(created.id, { baseBranch: "develop", agentProfiles: { refine: missing } }),
+      repo.update(created.id, { name: "renamed", agentProfiles: { refine: missing } }),
     );
     expect(patch).toMatchObject({ code: "profile_not_found", phases: ["refine"] });
     expect(repo.get(created.id)).toEqual(created);
@@ -304,10 +319,110 @@ describe("ProjectRepository: icon and color", () => {
   it("an update of other fields does not touch the icon or the color", () => {
     const { repo } = repository();
     const { id } = repo.create({ ...input, icon: "bolt", color: "pink" });
-    expect(repo.update(id, { baseBranch: "develop" })).toMatchObject({
-      baseBranch: "develop",
+    expect(repo.update(id, { name: "renamed" })).toMatchObject({
+      name: "renamed",
       icon: "bolt",
       color: "pink",
     });
+  });
+});
+
+describe("ProjectRepository: repositories", () => {
+  const billing = {
+    slug: "billing",
+    remote: "acme/billing",
+    baseBranch: "dev",
+    localPath: "/r/billing",
+  };
+
+  it("keeps several repositories in the given order", () => {
+    const { repo } = repository();
+    const project = repo.create({ name: "suite", repositories: [billing, mainRepo] });
+    expect(project.repositories.map((r) => r.slug)).toEqual(["billing", "lunas-queue"]);
+    expect(repo.get(project.id)).toEqual(project);
+    expect(repo.list()).toEqual([project]);
+  });
+
+  it("an update replaces the set: keeps ids it names, adds new ones and removes the missing", () => {
+    const { repo } = repository();
+    const project = repo.create({ name: "suite", repositories: [mainRepo, billing] });
+    const [main] = project.repositories;
+    const updated = repo.update(project.id, {
+      repositories: [
+        { ...billing, slug: "web", remote: "acme/web", localPath: "/r/web" },
+        { ...mainRepo, id: main?.id, baseBranch: "develop", testCommand: "pnpm test" },
+      ],
+    });
+    expect(updated?.repositories).toEqual([
+      expect.objectContaining({ slug: "web", id: expect.any(String) }),
+      expect.objectContaining({ id: main?.id, baseBranch: "develop", testCommand: "pnpm test" }),
+    ]);
+    expect(updated?.repositories.map((r) => r.id)).not.toContain(project.repositories[1]?.id);
+  });
+
+  it("swapping the slugs of two repositories does not collide", () => {
+    const { repo } = repository();
+    const project = repo.create({ name: "suite", repositories: [mainRepo, billing] });
+    const [a, b] = project.repositories;
+    const updated = repo.update(project.id, {
+      repositories: [
+        { ...mainRepo, id: a?.id, slug: "billing" },
+        { ...billing, id: b?.id, slug: "lunas-queue" },
+      ],
+    });
+    expect(updated?.repositories.map((r) => [r.id, r.slug])).toEqual([
+      [a?.id, "billing"],
+      [b?.id, "lunas-queue"],
+    ]);
+  });
+
+  it("rejects an id of another project and a repository that tasks work in", () => {
+    const { db, repo } = repository();
+    const project = repo.create({ name: "suite", repositories: [mainRepo, billing] });
+    const foreign = errorOf(() =>
+      repo.update(project.id, { repositories: [{ ...mainRepo, id: crypto.randomUUID() }] }),
+    );
+    expect(foreign).toMatchObject({ code: "repository_not_found" });
+    const task = insertTask(db, project.id);
+    const used = project.repositories[1];
+    if (!used) throw new Error("missing repository");
+    db.insert(taskRepositories).values({ taskId: task.id, repositoryId: used.id }).run();
+    const inUse = errorOf(() =>
+      repo.update(project.id, {
+        repositories: [{ ...mainRepo, id: project.repositories[0]?.id }],
+      }),
+    );
+    expect(inUse).toMatchObject({ code: "repository_in_use" });
+    expect(repo.get(project.id)).toEqual(project);
+  });
+
+  it("renames a slug only while no task of the project is alive", () => {
+    const { db, repo } = repository();
+    const project = repo.create({ name: "suite", repositories: [mainRepo, billing] });
+    const ids = project.repositories.map((r) => r.id);
+    const renamed = (slug: string) => ({
+      repositories: [
+        { ...mainRepo, id: ids[0] },
+        { ...billing, id: ids[1], slug },
+      ],
+    });
+    const task = insertTask(db, project.id, { state: "in_progress" });
+
+    expect(errorOf(() => repo.update(project.id, renamed("invoices")))).toMatchObject({
+      code: "repository_in_use",
+    });
+    expect(repo.get(project.id)).toEqual(project);
+
+    db.update(tasks).set({ state: "completed" }).where(eq(tasks.id, task.id)).run();
+    expect(repo.update(project.id, renamed("invoices"))?.repositories[1]?.slug).toBe("invoices");
+  });
+
+  it("a checkout already used by another project's repository is a localPath conflict", () => {
+    const { repo } = repository();
+    repo.create(input);
+    const error = errorOf(() =>
+      repo.create({ name: "otro", repositories: [{ ...billing, localPath: mainRepo.localPath }] }),
+    );
+    expect(error).toMatchObject({ code: "conflict", field: "localPath" });
   });
 });

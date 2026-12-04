@@ -10,6 +10,7 @@ import {
   PrState,
   type QuestionOptions,
   QuestionStatus,
+  RepositoryProvider,
   ResultKind,
   RiskLabel,
   RunResult,
@@ -87,25 +88,48 @@ export const agentProfiles = sqliteTable("agent_profiles", {
 export const projects = sqliteTable("projects", {
   id: id(),
   name: text("name").notNull().unique(),
-  repo: text("repo").notNull(),
-  baseBranch: text("base_branch").notNull(),
-  localPath: text("local_path").notNull().unique(),
   // Agent profile id per phase (null: unassigned) and limits; their shape is validated with Zod.
   agentProfiles: text("agent_profiles", { mode: "json" })
     .$type<Record<string, unknown>>()
     .notNull()
     .default({}),
   limits: text("limits", { mode: "json" }).$type<Record<string, unknown>>().notNull().default({}),
-  testCommand: text("test_command"),
-  bootstrap: text("bootstrap"),
   // Optional visual identity: keys of ProjectIcon and ProjectColor, validated with Zod on write and on read.
   icon: text("icon"),
   color: text("color"),
-  // The project's herdr workspace; herdr is ephemeral, so it is a hint that gets revalidated.
-  herdrWorkspaceId: text("herdr_workspace_id"),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
+
+// Git repositories of a project (docs/decisions/multi-repo-projects.md), in the order of `position`.
+export const projectRepositories = sqliteTable(
+  "project_repositories",
+  {
+    id: id(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    slug: text("slug").notNull(),
+    provider: text("provider", { enum: values(RepositoryProvider) })
+      .notNull()
+      .default("github"),
+    remote: text("remote").notNull(),
+    baseBranch: text("base_branch").notNull(),
+    localPath: text("local_path").notNull().unique(),
+    testCommand: text("test_command"),
+    bootstrap: text("bootstrap"),
+    position: integer("position").notNull(),
+    // The repository's herdr workspace; herdr is ephemeral, so it is a hint that gets revalidated.
+    herdrWorkspaceId: text("herdr_workspace_id"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("project_repositories_slug_unique").on(t.projectId, t.slug),
+    inEnum("project_repositories_provider_enum", t.provider, values(RepositoryProvider)),
+    index("project_repositories_project_idx").on(t.projectId, t.position),
+  ],
+);
 
 export const tasks = sqliteTable(
   "tasks",
@@ -131,9 +155,9 @@ export const tasks = sqliteTable(
     verificationIteration: integer("verification_iteration").notNull().default(0),
     // Iteration at which the current verification cycle began (ADR 0007); never above the iteration.
     verificationCycleStart: integer("verification_cycle_start").notNull().default(0),
+    // The same branch in every repository of the task.
     branch: text("branch"),
-    worktreePath: text("worktree_path"),
-    prUrl: text("pr_url"),
+    // Aggregate of the task_repositories PRs (domain aggregatePrState), kept in the same write.
     prState: text("pr_state", { enum: values(PrState) }),
     riskLabel: text("risk_label", { enum: values(RiskLabel) }),
     // Result of a task completed without code (submit_result, ADR 0007); no PR.
@@ -190,6 +214,29 @@ export const taskDependencies = sqliteTable(
   ],
 );
 
+// Repositories a task works in: its worktree in each one and the PR delivered from it
+// (docs/decisions/multi-repo-projects.md). A repository with a worktree cannot leave its project.
+export const taskRepositories = sqliteTable(
+  "task_repositories",
+  {
+    taskId: text("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    repositoryId: text("repository_id")
+      .notNull()
+      .references(() => projectRepositories.id, { onDelete: "restrict" }),
+    worktreePath: text("worktree_path"),
+    prUrl: text("pr_url"),
+    prState: text("pr_state", { enum: values(PrState) }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.taskId, t.repositoryId] }),
+    inEnum("task_repositories_pr_state_enum", t.prState, values(PrState)),
+    index("task_repositories_repository_idx").on(t.repositoryId),
+  ],
+);
+
 // Free-text instructions the human addresses to the agent of one phase of a task. Oldest first by rowid.
 export const taskInstructions = sqliteTable(
   "task_instructions",
@@ -228,6 +275,8 @@ export const specs = sqliteTable(
       .notNull()
       .default([]),
     taskList: text("task_list", { mode: "json" }).$type<SpecContent["taskList"]>(),
+    // Slugs of the repositories the change touches; null means all of them.
+    repositories: text("repositories", { mode: "json" }).$type<string[]>(),
     approval: text("approval", { enum: values(SpecApproval) })
       .notNull()
       .default("pending"),

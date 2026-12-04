@@ -5,7 +5,14 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { afterEach } from "vitest";
 import { type LunasqDatabase, migrateDatabase, openDatabase } from "./client.ts";
-import { agentProfiles, projects, runs, tasks } from "./schema.ts";
+import {
+  agentProfiles,
+  projectRepositories,
+  projects,
+  runs,
+  taskRepositories,
+  tasks,
+} from "./schema.ts";
 
 const opened: { db: LunasqDatabase; dir: string }[] = [];
 
@@ -88,41 +95,128 @@ function defaultPhaseProfiles(db: LunasqDatabase): Record<string, unknown> {
  */
 export function insertProject(
   db: LunasqDatabase,
-  overrides: Partial<typeof projects.$inferInsert> = {},
+  overrides: Partial<typeof projects.$inferInsert> &
+    Partial<
+      Pick<
+        typeof projectRepositories.$inferInsert,
+        "slug" | "remote" | "baseBranch" | "localPath" | "testCommand" | "bootstrap"
+      >
+    > = {},
 ) {
   seq += 1;
-  const assigned = overrides.agentProfiles ?? defaultPhaseProfiles(db);
+  const { slug, remote, baseBranch, localPath, testCommand, bootstrap, ...project } = overrides;
+  const assigned = project.agentProfiles ?? defaultPhaseProfiles(db);
   const [row] = db
     .insert(projects)
-    .values({
-      name: `proyecto-${seq}`,
-      repo: `sergiowero/proyecto-${seq}`,
-      baseBranch: "main",
-      localPath: `/tmp/proyecto-${seq}`,
-      ...overrides,
-      agentProfiles: assigned,
-    })
+    .values({ name: `proyecto-${seq}`, ...project, agentProfiles: assigned })
     .returning()
     .all();
   if (!row) throw new Error("project insert without a row");
+  const repository = insertRepository(db, row.id, {
+    slug: slug ?? `proyecto-${seq}`,
+    remote: remote ?? `sergiowero/proyecto-${seq}`,
+    baseBranch: baseBranch ?? "main",
+    localPath: localPath ?? `/tmp/proyecto-${seq}`,
+    testCommand: testCommand ?? null,
+    bootstrap: bootstrap ?? null,
+  });
+  return {
+    ...row,
+    repositoryId: repository.id,
+    localPath: repository.localPath,
+    baseBranch: repository.baseBranch,
+  };
+}
+
+/** Adds a repository to a project, after the ones it has. */
+export function insertRepository(
+  db: LunasqDatabase,
+  projectId: string,
+  overrides: Partial<typeof projectRepositories.$inferInsert> = {},
+) {
+  seq += 1;
+  const position = db
+    .select({ id: projectRepositories.id })
+    .from(projectRepositories)
+    .where(eq(projectRepositories.projectId, projectId))
+    .all().length;
+  const [row] = db
+    .insert(projectRepositories)
+    .values({
+      projectId,
+      slug: `repo-${seq}`,
+      remote: `sergiowero/repo-${seq}`,
+      baseBranch: "main",
+      localPath: `/tmp/repo-${seq}`,
+      position,
+      ...overrides,
+    })
+    .returning()
+    .all();
+  if (!row) throw new Error("repository insert without a row");
   return row;
 }
 
+/**
+ * Inserts a task. `worktreePath` and `prUrl` are shortcuts: they put the task in the project's
+ * first repository (or `repositoryId`) with that worktree and PR, and `prState` in both places.
+ */
 export function insertTask(
   db: LunasqDatabase,
   projectId: string,
-  overrides: Partial<typeof tasks.$inferInsert> = {},
+  overrides: Partial<typeof tasks.$inferInsert> & {
+    worktreePath?: string | null;
+    prUrl?: string | null;
+    repositoryId?: string;
+  } = {},
 ) {
+  const { worktreePath, prUrl, repositoryId, ...values } = overrides;
   const [row] = db
     .insert(tasks)
-    .values({ projectId, goal: "Hacer algo", priority: 100, ...overrides })
+    .values({ projectId, goal: "Hacer algo", priority: 100, ...values })
     .returning({ id: tasks.id })
     .all();
   if (!row) throw new Error("task insert without a row");
+  if (worktreePath != null || prUrl != null) {
+    const repository =
+      repositoryId ??
+      db
+        .select({ id: projectRepositories.id })
+        .from(projectRepositories)
+        .where(eq(projectRepositories.projectId, projectId))
+        .orderBy(projectRepositories.position)
+        .get()?.id;
+    if (!repository) throw new Error(`project ${projectId} has no repository`);
+    insertTaskRepository(db, row.id, repository, {
+      worktreePath: worktreePath ?? null,
+      prUrl: prUrl ?? null,
+      prState: prUrl != null ? (values.prState ?? "open") : null,
+    });
+  }
   // Re-reads the row: RETURNING does not see the number the tasks_assign_number trigger assigns.
   const task = db.select().from(tasks).where(eq(tasks.id, row.id)).get();
   if (!task) throw new Error("task inserted without a row");
   return task;
+}
+
+/** Puts the task in a repository of its project, with its worktree and PR. */
+export function insertTaskRepository(
+  db: LunasqDatabase,
+  taskId: string,
+  repositoryId: string,
+  values: Partial<
+    Pick<typeof taskRepositories.$inferInsert, "worktreePath" | "prUrl" | "prState">
+  > = {},
+) {
+  const insert = db.insert(taskRepositories).values({ taskId, repositoryId, ...values });
+  if (Object.keys(values).length === 0) insert.onConflictDoNothing().run();
+  else
+    insert
+      .onConflictDoUpdate({
+        target: [taskRepositories.taskId, taskRepositories.repositoryId],
+        set: values,
+      })
+      .run();
 }
 
 export function insertRun(

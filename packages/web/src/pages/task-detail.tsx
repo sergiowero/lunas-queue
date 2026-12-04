@@ -1,6 +1,6 @@
 // Task detail (docs/design.md §Front end and §Audit): state, spec and versions, Runs,
 // Event log, usage and evidence.
-import type { Task } from "@lunasq/schemas";
+import type { PrState, Task } from "@lunasq/schemas";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
@@ -36,6 +36,48 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
       <dt className="eyebrow">{label}</dt>
       <dd className="text-sm break-all">{children}</dd>
     </div>
+  );
+}
+
+function WorktreeValue({ path, label }: { path: string | null; label: string }) {
+  if (!path) return "—";
+  return (
+    <>
+      <span className="font-mono text-[13px]">{path}</span>
+      <CopyButton value={path} label={label} />
+    </>
+  );
+}
+
+/** A PR link with its state; `label` names the copy button (and the repository when there are several). */
+function PrValue({
+  url,
+  state,
+  label,
+  empty,
+}: {
+  url: string | null;
+  state: PrState | null;
+  label: string;
+  empty: string;
+}) {
+  return (
+    <>
+      {url ? (
+        <a
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          className="text-primary-text underline underline-offset-2 hover:decoration-2"
+        >
+          {url}
+        </a>
+      ) : (
+        empty
+      )}
+      {state && ` (${state})`}
+      {url && <CopyButton value={url} label={label} />}
+    </>
   );
 }
 
@@ -205,34 +247,59 @@ function Header({ task }: { task: Json<Task> }) {
             "—"
           )}
         </Field>
-        <Field label={t.taskDetail.worktree}>
-          {task.worktreePath ? (
-            <>
-              <span className="font-mono text-[13px]">{task.worktreePath}</span>
-              <CopyButton value={task.worktreePath} label={t.taskDetail.worktree} />
-            </>
-          ) : (
-            "—"
-          )}
-        </Field>
-        <Field label={t.taskDetail.pr}>
-          {task.prUrl ? (
-            <a
-              href={task.prUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="text-primary-text underline underline-offset-2 hover:decoration-2"
-            >
-              {task.prUrl}
-            </a>
-          ) : task.resultKind ? (
-            t.taskDetail.noPr
-          ) : (
-            "—"
-          )}
-          {task.prState && ` (${task.prState})`}
-          {task.prUrl && <CopyButton value={task.prUrl} label={t.taskDetail.pr} />}
-        </Field>
+        {task.repositories.length > 1 ? (
+          <>
+            <Field label={t.taskDetail.prAggregate}>
+              {task.prState ?? (task.resultKind ? t.taskDetail.noPr : "—")}
+            </Field>
+            <div className="col-span-full flex min-w-0 flex-col gap-1">
+              <dt className="eyebrow">{t.taskDetail.repositories}</dt>
+              <dd>
+                <ul className="flex flex-col gap-2 text-sm">
+                  {task.repositories.map((repo) => (
+                    <li
+                      key={repo.repositoryId}
+                      className="grid gap-x-6 gap-y-1 border-t border-border-light pt-2 sm:grid-cols-[minmax(6rem,auto)_1fr_1fr]"
+                    >
+                      <span className="font-medium">{repo.slug}</span>
+                      <span className="min-w-0 break-all">
+                        <WorktreeValue
+                          path={repo.worktreePath}
+                          label={t.taskDetail.worktreeOf(repo.slug)}
+                        />
+                      </span>
+                      <span className="min-w-0 break-all">
+                        <PrValue
+                          url={repo.prUrl}
+                          state={repo.prState}
+                          label={t.taskDetail.prOf(repo.slug)}
+                          empty="—"
+                        />
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </dd>
+            </div>
+          </>
+        ) : (
+          <>
+            <Field label={t.taskDetail.worktree}>
+              <WorktreeValue
+                path={task.repositories[0]?.worktreePath ?? null}
+                label={t.taskDetail.worktree}
+              />
+            </Field>
+            <Field label={t.taskDetail.pr}>
+              <PrValue
+                url={task.repositories[0]?.prUrl ?? null}
+                state={task.prState}
+                label={t.taskDetail.pr}
+                empty={task.resultKind ? t.taskDetail.noPr : "—"}
+              />
+            </Field>
+          </>
+        )}
         {task.causedBy && (
           <Field label={t.taskDetail.causedBy}>
             <CausedByLink taskId={task.causedBy} />

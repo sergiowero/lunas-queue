@@ -171,39 +171,102 @@ export const PROJECT_COLORS = [
 export const ProjectColor = z.enum(PROJECT_COLORS);
 export type ProjectColor = z.infer<typeof ProjectColor>;
 
-const configFields = {
-  name: nonEmpty,
-  // owner/name on GitHub, as `gh --repo` receives it.
-  repo: z
-    .string()
-    .regex(/^[A-Za-z0-9][A-Za-z0-9_-]*\/(?!\.{1,2}$)[A-Za-z0-9._-]+$/, "repo must be owner/name"),
+// Short, stable name of a repository inside its project: the folder the agent sees in the task's
+// directory (docs/decisions/multi-repo-projects.md).
+export const RepositorySlug = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9._-]{0,63}$/, "slug must be lowercase letters, digits, '.', '_' or '-'")
+  .refine((slug) => slug !== "." && slug !== "..", "slug cannot be . or ..");
+export type RepositorySlug = z.infer<typeof RepositorySlug>;
+
+// Who hosts a repository and opens its PRs.
+export const RepositoryProvider = z.enum(["github"]);
+export type RepositoryProvider = z.infer<typeof RepositoryProvider>;
+
+/** Remote identifier as each provider receives it: owner/name on GitHub. */
+const RepositoryRemote = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_-]*\/(?!\.{1,2}$)[A-Za-z0-9._-]+$/, "remote must be owner/name");
+
+// Normalized so that the uniqueness of local_path is not bypassed with `/a/` or `/./a`.
+const LocalPath = z
+  .string()
+  .startsWith("/", "localPath must be an absolute path")
+  .transform(normalizePosixPath)
+  .refine((path) => path !== "/", "localPath cannot be the root");
+
+const repositoryFields = {
+  slug: RepositorySlug,
+  provider: RepositoryProvider.default("github"),
+  remote: RepositoryRemote,
   baseBranch: nonEmpty,
-  // Normalized so that the uniqueness of local_path is not bypassed with `/a/` or `/./a`.
-  localPath: z
-    .string()
-    .startsWith("/", "localPath must be an absolute path")
-    .transform(normalizePosixPath)
-    .refine((path) => path !== "/", "localPath cannot be the root"),
-  agentProfiles: PhaseProfiles.prefault({}),
-  limits: ProjectLimits.default(() => ({})),
+  localPath: LocalPath,
 };
 
+/** One git repository of a project: its checkout, base branch, tests and bootstrap. */
+export const ProjectRepository = z.strictObject({
+  id: z.uuid(),
+  ...repositoryFields,
+  provider: RepositoryProvider,
+  testCommand: nonEmpty.nullable(),
+  bootstrap: nonEmpty.nullable(),
+});
+export type ProjectRepository = z.infer<typeof ProjectRepository>;
+
+/**
+ * A repository in a create or update: with `id` it updates that repository of the project; without
+ * it, it adds a new one. null or missing testCommand/bootstrap leaves the project without them.
+ */
+export const ProjectRepositoryInput = z.strictObject({
+  id: z.uuid().optional(),
+  ...repositoryFields,
+  testCommand: nonEmpty.nullable().optional(),
+  bootstrap: nonEmpty.nullable().optional(),
+});
+export type ProjectRepositoryInput = z.input<typeof ProjectRepositoryInput>;
+
+export const MAX_PROJECT_REPOSITORIES = 50;
+
+/** Unique slugs, ids and checkouts inside the project (the DB also enforces unique checkouts). */
+function checkRepositories(
+  repos: { id?: string | undefined; slug: string; localPath: string }[],
+  ctx: z.RefinementCtx,
+) {
+  const seen = { id: new Set<string>(), slug: new Set<string>(), localPath: new Set<string>() };
+  repos.forEach((repo, i) => {
+    for (const key of ["id", "slug", "localPath"] as const) {
+      const value = repo[key];
+      if (value === undefined) continue;
+      if (seen[key].has(value)) {
+        ctx.addIssue({ code: "custom", message: `duplicated ${key}`, path: [i, key] });
+      }
+      seen[key].add(value);
+    }
+  });
+}
+
+const repositoryList = z
+  .array(ProjectRepositoryInput)
+  .min(1, "a project needs at least one repository")
+  .max(MAX_PROJECT_REPOSITORIES)
+  .superRefine(checkRepositories);
+
 export const ProjectCreate = z.strictObject({
-  ...configFields,
-  testCommand: nonEmpty.optional(),
-  bootstrap: nonEmpty.optional(),
+  name: nonEmpty,
+  repositories: repositoryList,
+  agentProfiles: PhaseProfiles.prefault({}),
+  limits: ProjectLimits.default(() => ({})),
   icon: ProjectIcon.optional(),
   color: ProjectColor.optional(),
 });
 export type ProjectCreate = z.input<typeof ProjectCreate>;
 
 // PATCH: each present field replaces the stored one, except agentProfiles, which is merged per phase;
-// null deletes the optional ones.
+// null deletes the optional ones. `repositories` replaces the whole set: entries with id update
+// that repository, entries without id add one and the missing ones are removed.
 export const ProjectUpdate = z.strictObject({
-  name: configFields.name.optional(),
-  repo: configFields.repo.optional(),
-  baseBranch: configFields.baseBranch.optional(),
-  localPath: configFields.localPath.optional(),
+  name: nonEmpty.optional(),
+  repositories: repositoryList.optional(),
   agentProfiles: z
     .strictObject({
       refine: z.uuid().nullable().optional(),
@@ -213,8 +276,6 @@ export const ProjectUpdate = z.strictObject({
     } satisfies Record<Phase, z.ZodType>)
     .optional(),
   limits: ProjectLimits.optional(),
-  testCommand: nonEmpty.nullable().optional(),
-  bootstrap: nonEmpty.nullable().optional(),
   icon: ProjectIcon.nullable().optional(),
   color: ProjectColor.nullable().optional(),
 });
@@ -222,17 +283,25 @@ export type ProjectUpdate = z.input<typeof ProjectUpdate>;
 
 export const Project = z.strictObject({
   id: z.uuid(),
-  ...configFields,
+  name: nonEmpty,
+  // In the order the human gave them; the first one is the primary.
+  repositories: z.array(ProjectRepository).min(1),
   agentProfiles: PhaseProfiles,
   limits: ProjectLimits,
-  testCommand: nonEmpty.nullable(),
-  bootstrap: nonEmpty.nullable(),
   icon: ProjectIcon.nullable(),
   color: ProjectColor.nullable(),
   createdAt: z.date(),
   updatedAt: z.date(),
 });
 export type Project = z.infer<typeof Project>;
+
+/** The repository of the project with that slug, or undefined. */
+export function projectRepository(
+  project: Pick<Project, "repositories">,
+  slug: string,
+): ProjectRepository | undefined {
+  return project.repositories.find((repo) => repo.slug === slug);
+}
 
 // Global events (taskId null): they wake the scheduler so it replans with the new configuration.
 export const AGENT_PROFILE_CREATED = "agent_profile.created";

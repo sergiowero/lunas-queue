@@ -56,6 +56,7 @@ describe("LunasQ MCP: run token", () => {
     },
     submit_verdict: { handoff: handoffFor("verification-reject", run) },
     report_failure: { reason: "no puedo" },
+    add_repository: { slug: "billing", reason: "the invoice lives there" },
   });
 
   it.each(TOOL_NAMES)(
@@ -120,7 +121,7 @@ describe("LunasQ MCP: phase and context", () => {
     expect(result).toMatchObject({ isError: true, body: { error: "tool_not_allowed" } });
     expect(result.body).toMatchObject({
       message:
-        "submit_spec is not accepted in phase implement; the tools of this phase are: get_task_context, ask_human, report_failure, update_checklist, submit_for_verification, submit_result",
+        "submit_spec is not accepted in phase implement; the tools of this phase are: get_task_context, ask_human, report_failure, update_checklist, submit_for_verification, submit_result, add_repository",
     });
   });
 

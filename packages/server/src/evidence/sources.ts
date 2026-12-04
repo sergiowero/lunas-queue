@@ -10,7 +10,7 @@ import type { AgentKind } from "@lunasq/schemas";
 
 export type TranscriptRequest = {
   run: RunRow;
-  worktreePath: string;
+  cwd: string;
   subagents: RunSubagentRow[];
 };
 
@@ -52,24 +52,24 @@ export class ClaudeTranscriptSource implements TranscriptSource {
     this.#maxBytes = opts.maxBytes ?? DEFAULT_TRANSCRIPT_MAX_BYTES;
   }
 
-  async forRun({ run, worktreePath, subagents }: TranscriptRequest): Promise<RawTranscript[]> {
-    const out: RawTranscript[] = [await this.#session(run, worktreePath)];
+  async forRun({ run, cwd, subagents }: TranscriptRequest): Promise<RawTranscript[]> {
+    const out: RawTranscript[] = [await this.#session(run, cwd)];
     for (const sub of subagents) {
       const title = `Subagent ${sub.agentType} (${sub.agentId})`;
       if (!sub.transcriptPath) {
         out.push({ title, jsonl: null, note: "no transcript: the subagent did not finish" });
         continue;
       }
-      out.push({ title, ...(await this.#subagent(sub.transcriptPath, worktreePath)) });
+      out.push({ title, ...(await this.#subagent(sub.transcriptPath, cwd)) });
     }
     return out;
   }
 
-  async #session(run: RunRow, worktreePath: string): Promise<RawTranscript> {
+  async #session(run: RunRow, cwd: string): Promise<RawTranscript> {
     const title = "Agent session";
     if (!run.agentSession) return { title, jsonl: null, note: "Run without an agent session" };
     // Claude Code names the directory with the already resolved cwd; the worktree may come through a symlink.
-    const cwds = [worktreePath, await realpath(worktreePath).catch(() => worktreePath)];
+    const cwds = [cwd, await realpath(cwd).catch(() => cwd)];
     for (const cwd of new Set(cwds)) {
       const path = join(this.#projectsDir, projectDirName(cwd), `${run.agentSession}.jsonl`);
       const read = await this.#read(path);
@@ -82,7 +82,7 @@ export class ClaudeTranscriptSource implements TranscriptSource {
     };
   }
 
-  async #subagent(path: string, worktreePath: string): Promise<Read> {
+  async #subagent(path: string, cwd: string): Promise<Read> {
     // The path is sent by the SubagentStop hook: nothing that is not a transcript of this
     // worktree inside ~/.claude/projects is read, nor by following symlinks.
     const real = await realpath(path).catch(() => null);
@@ -91,9 +91,7 @@ export class ClaudeTranscriptSource implements TranscriptSource {
     const project = real.startsWith(base + sep)
       ? (real.slice(base.length + 1).split(sep)[0] ?? null)
       : null;
-    const own = new Set(
-      [worktreePath, await realpath(worktreePath).catch(() => worktreePath)].map(projectDirName),
-    );
+    const own = new Set([cwd, await realpath(cwd).catch(() => cwd)].map(projectDirName));
     if (project === null || !real.endsWith(".jsonl")) {
       return { jsonl: null, note: "the transcript is outside ~/.claude/projects: not read" };
     }

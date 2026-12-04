@@ -1,6 +1,6 @@
 import { screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { FakeApi } from "../../test/fake-api.ts";
+import { FakeApi, projectRepository } from "../../test/fake-api.ts";
 import { renderApp } from "../../test/render.tsx";
 
 const sha = "a1b2c3d4".repeat(5);
@@ -9,6 +9,7 @@ function setup() {
   const fake = new FakeApi();
   const project = fake.addProject({ name: "lunas-queue" });
   fake.hooks.set(project.id, {
+    repository: "repo",
     baseRef: sha,
     configError: null,
     points: [
@@ -183,5 +184,55 @@ describe("hooks view", () => {
     expect((await screen.findByRole("alert")).textContent).toContain(
       "the base branch could not be read",
     );
+  });
+});
+
+describe("hooks of a project with several repositories", () => {
+  const listing = (script: string, repository = "repo") => ({
+    repository,
+    baseRef: sha,
+    configError: null,
+    points: [
+      {
+        point: "before_delivery" as const,
+        hooks: [{ script, policy: "warn" as const, timeoutSeconds: 300, content: "#!/bin/sh\n" }],
+      },
+    ],
+  });
+
+  it("lists the primary repository's hooks and switches with the selector", async () => {
+    const fake = new FakeApi();
+    const project = fake.addProject({
+      name: "multi",
+      repositories: [
+        projectRepository({ slug: "api", remote: "acme/api", baseBranch: "main" }),
+        projectRepository({ slug: "web", remote: "acme/web", baseBranch: "develop" }),
+      ],
+    });
+    const [api, web] = project.repositories;
+    fake.hooks.set(api?.id ?? "", listing("10-api", "api"));
+    fake.hooks.set(web?.id ?? "", listing("10-web", "web"));
+    const { user } = renderApp(`/projects/${project.id}/hooks`, fake);
+
+    expect(await screen.findByText("10-api")).toBeTruthy();
+    expect(screen.getByText(/del repositorio api/)).toBeTruthy();
+    expect(fake.requests.some((r) => r.path.endsWith(`/hooks?repository=${api?.id}`))).toBe(true);
+
+    await user.selectOptions(screen.getByLabelText("Repositorio"), web?.id ?? "");
+
+    expect(await screen.findByText("10-web")).toBeTruthy();
+    expect(screen.queryByText("10-api")).toBeNull();
+    expect(screen.getByText(/develop/).textContent).toContain("del repositorio web");
+    expect(fake.requests.some((r) => r.path.endsWith(`/hooks?repository=${web?.id}`))).toBe(true);
+  });
+
+  it("with one repository there is no selector", async () => {
+    const fake = new FakeApi();
+    const project = fake.addProject({ name: "solo" });
+    fake.hooks.set(project.id, listing("10-solo"));
+    renderApp(`/projects/${project.id}/hooks`, fake);
+
+    expect(await screen.findByText("10-solo")).toBeTruthy();
+    expect(screen.queryByLabelText("Repositorio")).toBeNull();
   });
 });

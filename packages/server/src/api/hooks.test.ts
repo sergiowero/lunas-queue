@@ -8,6 +8,7 @@ const missing = "00000000-0000-4000-8000-000000000999";
 const sha = "a".repeat(40);
 
 const listing: ProjectHooks = {
+  repository: "repo",
   baseRef: sha,
   configError: null,
   points: [

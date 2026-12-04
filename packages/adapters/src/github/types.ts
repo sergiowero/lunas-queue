@@ -79,6 +79,8 @@ export interface GitHubAdapter {
    * `cwd` is a checkout of the repo, from which `gh` takes the remote.
    */
   addLabels(input: { cwd: string; url: string; labels: PrLabel[] }): Promise<PullRequest>;
+  /** Replaces the body of a PR (e.g. to link the task's other PRs). Idempotent. */
+  updatePrBody(input: { cwd: string; url: string; body: string }): Promise<void>;
   /** State, CI and reviews of a PR by its URL. Throws GitHubError `not_found` if it does not exist. */
   getPr(url: string): Promise<PullRequest>;
 }

@@ -2,7 +2,7 @@
 // they write (docs/design.md §MCPs and skills, ADR uw-15-mcp-tools).
 import { z } from "zod";
 import { DeliveryConflictPayload } from "./delivery.ts";
-import { Phase, QuestionStatus, RiskLabel, SubState, TaskState } from "./enums.ts";
+import { Phase, PrState, QuestionStatus, RiskLabel, SubState, TaskState } from "./enums.ts";
 import { checkUnique, list } from "./handoff/common.ts";
 import {
   HandoffV1,
@@ -54,6 +54,19 @@ export type UpdateChecklistInput = z.infer<typeof UpdateChecklistInput>;
 export const ReportFailureInput = z.strictObject({ reason: Prose });
 export type ReportFailureInput = z.infer<typeof ReportFailureInput>;
 
+// Implementation: the task also needs a repository the approved spec did not list.
+export const AddRepositoryInput = z.strictObject({ slug: z.string().min(1), reason: Prose });
+export type AddRepositoryInput = z.infer<typeof AddRepositoryInput>;
+
+export const TASK_REPOSITORY_ADDED = "task.repository_added";
+
+export const TaskRepositoryAddedPayload = z.strictObject({
+  runId: z.uuid(),
+  repository: z.string().min(1),
+  reason: Prose,
+});
+export type TaskRepositoryAddedPayload = z.infer<typeof TaskRepositoryAddedPayload>;
+
 export const ChecklistItem = z.strictObject({
   taskId: TaskItemId,
   title: z.string().min(1),
@@ -102,16 +115,33 @@ export const TaskContext = z.strictObject({
     subState: SubState.nullable(),
     verificationIteration: z.int().min(0),
     branch: z.string().nullable(),
-    worktreePath: z.string().nullable(),
+    // The task's directory (the agent's cwd): one folder per repository, named by its slug.
+    workspacePath: z.string().nullable(),
+    // Repositories with a worktree of the task: `path` is its folder inside workspacePath.
+    repositories: z.array(
+      z.strictObject({
+        slug: z.string(),
+        path: z.string(),
+        prUrl: z.string().nullable(),
+        prState: PrState.nullable(),
+      }),
+    ),
     // Human instructions for this Run's phase only, oldest first; follow them.
     instructions: z.array(PhaseInstruction),
   }),
   run: z.strictObject({ id: z.uuid(), phase: Phase, iteration: z.int().min(0) }),
   project: z.strictObject({
     name: z.string(),
-    repo: z.string(),
-    baseBranch: z.string(),
-    testCommand: z.string().nullable(),
+    // All the project's repositories; refinement declares in the spec which ones the task touches.
+    repositories: z.array(
+      z.strictObject({
+        slug: z.string(),
+        provider: z.string(),
+        remote: z.string(),
+        baseBranch: z.string(),
+        testCommand: z.string().nullable(),
+      }),
+    ),
   }),
   // Implementation and verification always read the approved version.
   approvedSpec: z.strictObject({ version: z.int().min(1), content: SpecContent }).nullable(),

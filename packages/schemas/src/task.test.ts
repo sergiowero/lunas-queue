@@ -87,7 +87,7 @@ describe("TaskUpdate", () => {
   });
 
   it("does not allow changing the state, project or read-only fields", () => {
-    for (const field of ["state", "projectId", "riskLabel", "prUrl"]) {
+    for (const field of ["state", "projectId", "riskLabel", "repositories"]) {
       expect(TaskUpdate.safeParse({ [field]: "x" }).success).toBe(false);
     }
   });
@@ -117,8 +117,7 @@ describe("Task", () => {
     verificationIteration: 0,
     verificationCycleStart: 0,
     branch: null,
-    worktreePath: null,
-    prUrl: null,
+    repositories: [],
     prState: null,
     riskLabel: null,
     resultKind: null,

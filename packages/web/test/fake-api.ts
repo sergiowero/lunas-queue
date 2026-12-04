@@ -15,6 +15,7 @@ import type {
   PhaseInstruction,
   Project,
   ProjectHooksView,
+  ProjectRepository,
   Question,
   QueueEntry,
   RunView,
@@ -23,6 +24,7 @@ import type {
   SubState,
   Task,
   TaskHold,
+  TaskRepository,
   TaskState,
   TaskUsage,
   UsageTotals,
@@ -40,6 +42,7 @@ import {
   PROFILE_COLORS,
   PROFILE_ICONS,
   ProjectCreate,
+  type ProjectRepositoryInput,
   ProjectUpdate,
   QuestionAnswer,
   SpecEditAndApprove,
@@ -72,6 +75,38 @@ export const SPEC_CONTENT: SpecContent = {
 };
 
 type Request = { method: string; path: string; body: unknown };
+
+/** A repository of a project for addProject; each call is a different checkout. */
+export function projectRepository(
+  overrides: Partial<Json<ProjectRepository>> = {},
+): Json<ProjectRepository> {
+  const id = uuid();
+  return {
+    id,
+    slug: "demo",
+    provider: "github",
+    remote: "sergiowero/demo",
+    baseBranch: "main",
+    localPath: `/repos/demo-${id.slice(-6)}`,
+    testCommand: null,
+    bootstrap: null,
+    ...overrides,
+  };
+}
+
+/** A repository of a task for addTask: by default without worktree or PR. */
+export function taskRepository(
+  overrides: Partial<Json<TaskRepository>> = {},
+): Json<TaskRepository> {
+  return {
+    repositoryId: uuid(),
+    slug: "demo",
+    worktreePath: null,
+    prUrl: null,
+    prState: null,
+    ...overrides,
+  };
+}
 
 const conflict = (
   error: string,
@@ -120,7 +155,10 @@ export class FakeApi {
   readonly evidence = new Map<string, string>();
   /** Evidence source per task; without an entry, the worktree. */
   readonly evidenceSource = new Map<string, EvidenceSource>();
-  /** Base branch hooks per project; without an entry, GET .../hooks answers 502 as if offline. */
+  /**
+   * Base branch hooks per repository id (or per project id, for any of its repositories); without
+   * an entry, GET .../hooks answers 502 as if offline.
+   */
   readonly hooks = new Map<string, Json<ProjectHooksView>>();
   readonly hookExecutions: Json<HookExecutionView>[] = [];
   /** If true, GET .../hooks/executions answers 500. */
@@ -211,9 +249,7 @@ export class FakeApi {
     const project: Json<Project> = {
       id: uuid(),
       name: `proyecto-${seq}`,
-      repo: "sergiowero/demo",
-      baseBranch: "main",
-      localPath: `/repos/demo-${seq}`,
+      repositories: [projectRepository()],
       agentProfiles: {
         refine: profileId,
         implement: profileId,
@@ -221,8 +257,6 @@ export class FakeApi {
         deliver: profileId,
       },
       limits: {},
-      testCommand: null,
-      bootstrap: null,
       icon: null,
       color: null,
       createdAt: at,
@@ -248,9 +282,8 @@ export class FakeApi {
       verificationIteration: 0,
       verificationCycleStart: 0,
       branch: null,
-      worktreePath: null,
-      prUrl: null,
       prState: null,
+      repositories: [],
       riskLabel: null,
       resultKind: null,
       result: null,
@@ -581,8 +614,9 @@ export class FakeApi {
         if (markdown === undefined) return [404, { error: "evidence_not_found" }];
         const source = this.evidenceSource.get(id) ?? "worktree";
         const file = `lunasq/tasks/${id}.md`;
+        const worktree = task.repositories[0]?.worktreePath ?? null;
         const path =
-          source === "worktree" ? `${task.worktreePath}/${file}` : `origin/${task.branch}:${file}`;
+          source === "worktree" ? `${worktree}/${file}` : `origin/${task.branch}:${file}`;
         return [200, { source, path, markdown }];
       }
       case "specs":
@@ -621,7 +655,14 @@ export class FakeApi {
         });
       return [200, rows];
     }
-    const hooks = this.hooks.get(projectId);
+    // `?repository=<id>`: an id of another project is not found; the listing is per repository.
+    const project = this.projects.find((p) => p.id === projectId);
+    const repositoryId = url.searchParams.get("repository");
+    const repository = repositoryId
+      ? project?.repositories.find((r) => r.id === repositoryId)
+      : project?.repositories[0];
+    if (!repository) return [404, { error: "not_found", message: `repository ${repositoryId}` }];
+    const hooks = this.hooks.get(repository.id) ?? this.hooks.get(projectId);
     return hooks
       ? [200, hooks]
       : [502, { error: "hooks_unavailable", message: "the base branch could not be read" }];
@@ -675,20 +716,16 @@ export class FakeApi {
       return [400, { error: "invalid_input", issues }];
     }
     const input = parsed.data;
-    for (const field of ["name", "localPath"] as const) {
-      if (this.projects.some((p) => p[field] === input[field])) {
-        return conflict("conflict", `ya existe un proyecto con ese ${field}`, { field });
-      }
-    }
+    const taken = this.uniqueConflict(undefined, input.name, input.repositories);
+    if (taken) return taken;
     const missing = this.missingProfiles(input.agentProfiles);
     if (missing.length > 0) return this.profileNotFound(missing);
-    const { testCommand = null, bootstrap = null, agentProfiles, ...rest } = input;
+    const { agentProfiles, repositories, ...rest } = input;
     return [
       201,
       this.addProject({
         ...rest,
-        testCommand,
-        bootstrap,
+        repositories: repositories.map((repo) => this.storedRepository(repo)),
         // The schema defaults every unselected phase to null: unassigned.
         agentProfiles,
       } as Partial<Json<Project>>),
@@ -706,20 +743,73 @@ export class FakeApi {
       }));
       return [400, { error: "invalid_input", issues }];
     }
-    const { agentProfiles, ...rest } = parsed.data;
+    const { agentProfiles, repositories, ...rest } = parsed.data;
     const missing = this.missingProfiles(agentProfiles);
     if (missing.length > 0) return this.profileNotFound(missing);
-    for (const field of ["name", "localPath"] as const) {
-      const value = rest[field];
-      if (value !== undefined && this.projects.some((p) => p.id !== id && p[field] === value)) {
-        return conflict("conflict", `ya existe un proyecto con ese ${field}`, { field });
+    const taken = this.uniqueConflict(id, rest.name, repositories ?? []);
+    if (taken) return taken;
+    if (repositories) {
+      // Like the server: the list replaces the set; an unknown id is 400 and removing a repository
+      // a task works in is 409.
+      const unknown = repositories.find(
+        (repo) => repo.id !== undefined && !project.repositories.some((r) => r.id === repo.id),
+      );
+      if (unknown) {
+        return [
+          400,
+          {
+            error: "repository_not_found",
+            message: `repository ${unknown.id} is not one of the project's`,
+          },
+        ];
       }
+      const kept = new Set(repositories.flatMap((repo) => (repo.id ? [repo.id] : [])));
+      const removed = project.repositories.filter((r) => !kept.has(r.id)).map((r) => r.id);
+      const inUse = this.tasks.some((task) =>
+        task.repositories.some((r) => removed.includes(r.repositoryId)),
+      );
+      if (inUse) {
+        return conflict("repository_in_use", "a repository that tasks work in cannot be removed");
+      }
+      project.repositories = repositories.map((repo) => this.storedRepository(repo));
     }
     Object.assign(project, rest, {
       agentProfiles: { ...project.agentProfiles, ...agentProfiles },
       updatedAt: this.now(),
     });
     return [200, project];
+  }
+
+  /** Name and checkouts are unique across projects (409 conflict with the field, like the server). */
+  private uniqueConflict(
+    projectId: string | undefined,
+    name: string | undefined,
+    repositories: { localPath: string }[],
+  ): [number, unknown] | null {
+    const others = this.projects.filter((p) => p.id !== projectId);
+    if (name !== undefined && others.some((p) => p.name === name)) {
+      return conflict("conflict", "a project with that name already exists", { field: "name" });
+    }
+    const paths = new Set(others.flatMap((p) => p.repositories.map((r) => r.localPath)));
+    if (repositories.some((repo) => paths.has(repo.localPath))) {
+      return conflict("conflict", "a project with that localPath already exists", {
+        field: "localPath",
+      });
+    }
+    return null;
+  }
+
+  private storedRepository(repo: ProjectRepositoryInput): Json<ProjectRepository> {
+    return projectRepository({
+      ...(repo.id !== undefined && { id: repo.id }),
+      slug: repo.slug,
+      provider: repo.provider ?? "github",
+      remote: repo.remote,
+      baseBranch: repo.baseBranch,
+      localPath: repo.localPath,
+      testCommand: repo.testCommand ?? null,
+      bootstrap: repo.bootstrap ?? null,
+    });
   }
 
   private missingProfiles(

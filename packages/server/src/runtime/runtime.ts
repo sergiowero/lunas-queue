@@ -168,9 +168,12 @@ function compose(opts: RuntimeOptions, db: LunasqDatabase, url: string, log: (m:
     db,
     onError: (error) => log(`outbox: ${error.message}`),
   });
+  // Each task's directory, the agents' cwd (docs/decisions/multi-repo-projects.md).
+  const taskWorkspacesDir = join(dirname(opts.mcpConfigPath), "tasks");
   const evidence = new EvidenceService({
     db,
     git,
+    taskDir: (taskId) => join(taskWorkspacesDir, taskId),
     transcripts: new AgentReviewerTranscriptSource({
       claude: new ClaudeTranscriptSource(),
       evidencePaths: {
@@ -186,6 +189,7 @@ function compose(opts: RuntimeOptions, db: LunasqDatabase, url: string, log: (m:
     processes,
     evidence,
     mcp: { configPath: opts.mcpConfigPath, url: urls.mcp },
+    taskWorkspacesDir,
     hooks: { settingsPath: opts.hookSettingsPath, url: urls.hooks },
     publisher,
     paneEnv,
@@ -219,6 +223,12 @@ function compose(opts: RuntimeOptions, db: LunasqDatabase, url: string, log: (m:
     ...(opts.webRoot && { webRoot: opts.webRoot }),
     testGate,
     phaseHooks: hooks,
+    taskWorkspaces: {
+      taskDir: (taskId) => orchestrator.worktrees.taskDir(taskId),
+      addRepository: async (taskId, repositoryId) => {
+        await orchestrator.worktrees.ensure(taskId, repositoryId);
+      },
+    },
     hooks,
     // Inbox (ADR uw-27-bandeja): answering questions, listing blocks and focusing their pane.
     questions: orchestrator.questions,

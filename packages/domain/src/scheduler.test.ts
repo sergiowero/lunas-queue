@@ -589,6 +589,16 @@ describe("dependencies that will no longer be delivered", () => {
     expect(dispatched(result)).toEqual(["x"]);
   });
 
+  it("a dependency whose delivery stopped halfway does not satisfy even with its PRs merged", () => {
+    // Multi-repo: repo A's PR was opened and merged, repo B's push failed and escalated the task.
+    const result = plan(
+      [task("dep", { state: "needs_human", subState: null, prState: "merged" }), task("x")],
+      [edge("x", "dep")],
+    );
+    expect(result.escalate).toEqual([]);
+    expect(dispatched(result)).toEqual([]);
+  });
+
   it("does not escalate terminal dependents or those already in needs_human", () => {
     const result = plan(
       [

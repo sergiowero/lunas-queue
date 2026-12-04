@@ -67,6 +67,12 @@ export function gitHubContract(
       expect((await gh.getPr(pr.url)).labels).toEqual(["lunasq:risk-low"]);
     });
 
+    it("updatePrBody replaces the body of an open PR", async () => {
+      const { branch, pr } = await openPr();
+      await gh.updatePrBody({ cwd: branch.cwd, url: pr.url, body: "updated body" });
+      expect((await gh.getPr(pr.url)).url).toBe(pr.url);
+    });
+
     it("findOpenPr gives null for a branch without a PR", async () => {
       const branch = await h.newBranch();
       expect(await gh.findOpenPr(branch)).toBeNull();

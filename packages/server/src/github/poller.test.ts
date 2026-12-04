@@ -50,7 +50,7 @@ function setup(opts: Partial<PrPollerOptions> = {}) {
       title: head,
       body: "",
     });
-    prs.recordPrOpened(task.id, pr.url);
+    prs.recordPrOpened(task.id, project.repositoryId, pr.url);
     return { task, url: pr.url };
   }
   return { db, project, github, prs, poller, errors, delivered };

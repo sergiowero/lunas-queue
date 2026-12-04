@@ -21,7 +21,7 @@ function handoff(example: Example, ids: { taskId: string; runId: string }, summa
 }
 
 interface Context {
-  task: { goal: string; worktreePath: string | null };
+  task: { goal: string; repositories: { slug: string; path: string }[] };
   run: { iteration: number };
   questions: { status: string; answer: string | null }[];
   verificationHistory: unknown[];
@@ -140,7 +140,8 @@ export async function runTurn(agent: PromptedAgent, env: AgentEnv): Promise<void
       refinement.body = { ...refinement.body, title: goal };
       await mcp.call("submit_spec", { handoff: refinement });
     } else if (phase === "implement") {
-      const worktree = context.task.worktreePath ?? agent.cwd;
+      // The pilot project has one repository: its worktree inside the task's directory.
+      const worktree = context.task.repositories[0]?.path ?? agent.cwd;
       const sha = commitWork(worktree, taskId, context.run.iteration);
       await mcp.call("update_checklist", { items: [{ taskId: "T-1", done: true }] });
       const implementation = handoff("implementation", ids) as Json & { body: Json };

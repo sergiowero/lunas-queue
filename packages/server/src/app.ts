@@ -1,6 +1,8 @@
 // Composition of the HTTP API, the LunasQ MCP, the subagent hooks endpoint and the
 // front end static files. The server (listen, notifications SSE) is mounted by `startRuntime`
 // (runtime/runtime.ts).
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { type GitAdapter, RealGit, ShellProcessRunner } from "@lunasq/adapters";
 import {
   AgentProfileRepository,
@@ -42,7 +44,9 @@ import {
   GitCommitVerifier,
   NoPhaseHooks,
   type PhaseHooks,
+  type TaskWorkspaces,
   type TestGate,
+  UnavailableTaskWorkspaces,
 } from "./mcp/ports.ts";
 import { mcpRoutes } from "./mcp/routes.ts";
 import { LunasqMcpService } from "./mcp/service.ts";
@@ -65,6 +69,8 @@ export interface AppDeps {
    * server passes the HookService. Without it, the points pass without running anything.
    */
   phaseHooks?: PhaseHooks;
+  /** The tasks' directories and their repositories: whoever composes the server passes the WorktreeService. */
+  taskWorkspaces?: TaskWorkspaces;
   /**
    * Base branch hooks for the hooks view: whoever composes the server passes the HookService.
    * Without it, `GET /api/projects/:id/hooks` answers 503.
@@ -111,6 +117,7 @@ export function createApp({
   testGate,
   commitVerifier,
   phaseHooks,
+  taskWorkspaces,
   copilotReviewers,
   codexReviewers,
   opencodeReviewers,
@@ -132,6 +139,8 @@ export function createApp({
     testGate: testGate ?? new UnavailableTestGate(),
     commitVerifier: commitVerifier ?? new GitCommitVerifier(runner),
     phaseHooks: phaseHooks ?? new NoPhaseHooks(),
+    workspaces:
+      taskWorkspaces ?? new UnavailableTaskWorkspaces(join(homedir(), ".lunasq", "tasks")),
     ...(copilotReviewers && { copilotReviewers }),
     ...(codexReviewers && { codexReviewers }),
     ...(opencodeReviewers && { opencodeReviewers }),

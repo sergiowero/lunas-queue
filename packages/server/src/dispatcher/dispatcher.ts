@@ -419,7 +419,8 @@ export class PhaseDispatcher implements Dispatcher {
     const phase = SchedulablePhaseSchema.parse(initial.phase);
     const name = requireName(initial);
     const { task, project } = this.taskAndProject(initial.taskId);
-    const worktree = await this.worktrees.ensure(initial.taskId);
+    // The task's directory with the worktrees the phase works in (docs/decisions/multi-repo-projects.md).
+    const worktree = await this.worktrees.ensureTask(initial.taskId, phase);
     let run = this.checkOpen(initial.id);
     await this.runBeforeHooks(phase, run);
     run = this.checkOpen(run.id);
@@ -745,7 +746,7 @@ export class PhaseDispatcher implements Dispatcher {
   }
 
   /**
-   * The saved pane if it is still open, without an agent and in the task's worktree (herdr ids
+   * The saved pane if it is still open, without an agent and in the task's directory (herdr ids
    * are reused after a restart); otherwise a new one with the Run's environment.
    */
   private async ensurePane(
@@ -869,8 +870,7 @@ export class PhaseDispatcher implements Dispatcher {
     const agent = snap.agents.find((a) => a.paneId === pane.paneId);
     const ours = agent
       ? agent.name === run.herdrName
-      : pane.workspaceId === run.herdrWorkspace &&
-        pane.cwd === (this.tasks.get(run.taskId)?.worktreePath ?? null);
+      : pane.workspaceId === run.herdrWorkspace && pane.cwd === this.worktrees.taskDir(run.taskId);
     if (ours) await this.herdr.closePane(pane.paneId);
   }
 }

@@ -15,7 +15,7 @@ interface TaskView {
   state: string;
   subState: string | null;
   verificationIteration: number;
-  prUrl: string | null;
+  repositories: { prUrl: string | null }[];
   prState: string | null;
 }
 
@@ -134,7 +134,11 @@ test.describe("pilot", () => {
 
   test("A: is implemented, verified and delivered as a PR", async ({ page }) => {
     const a = await taskId(page, A);
-    await waitForState(page, a, (t) => t.state === "completed" && t.prUrl !== null);
+    await waitForState(
+      page,
+      a,
+      (t) => t.state === "completed" && t.repositories.some((r) => r.prUrl !== null),
+    );
 
     await page.goto(`/tasks/${a}`);
     await expect(
@@ -175,7 +179,11 @@ test.describe("pilot", () => {
     await waitForState(page, a, (t) => t.prState === "merged");
 
     await approveSpec(page, B);
-    await waitForState(page, b, (t) => t.state === "completed" && t.prUrl !== null);
+    await waitForState(
+      page,
+      b,
+      (t) => t.state === "completed" && t.repositories.some((r) => r.prUrl !== null),
+    );
 
     await page.goto(`/tasks/${b}`);
     // The first verdict was reject: one verification iteration and two implementation Runs.
@@ -190,7 +198,11 @@ test.describe("pilot", () => {
     await expectBlocked(page, c);
     await control(`/merge/${b}`, "POST");
     await approveSpec(page, C);
-    await waitForState(page, c, (t) => t.state === "completed" && t.prUrl !== null);
+    await waitForState(
+      page,
+      c,
+      (t) => t.state === "completed" && t.repositories.some((r) => r.prUrl !== null),
+    );
     await control(`/merge/${c}`, "POST");
 
     for (const id of await Promise.all([A, B, C].map((goal) => taskId(page, goal)))) {

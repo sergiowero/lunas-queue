@@ -384,7 +384,9 @@ describe("Orchestrator: failure scenarios", () => {
     await vi.waitFor(async () => {
       expect(await herdr.getAgent(run?.herdrName ?? "")).toBeUndefined();
       const row = db.$client
-        .prepare("select worktree_path as p from tasks where id = ?")
+        .prepare(
+          "select (select worktree_path from task_repositories r where r.task_id = tasks.id limit 1) as p from tasks where id = ?",
+        )
         .get(task.id) as { p: string | null };
       expect(row.p).toBeNull();
     });

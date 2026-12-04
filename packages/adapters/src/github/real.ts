@@ -76,6 +76,16 @@ export class RealGitHub implements GitHubAdapter {
     return this.getPr(input.url);
   }
 
+  async updatePrBody(input: { cwd: string; url: string; body: string }): Promise<void> {
+    if (!PR_URL.test(input.url)) {
+      throw new GitHubError("not_found", `not a PR URL: ${input.url}`);
+    }
+    await this.cli.text(["pr", "edit", input.url, "--body-file=-"], {
+      cwd: input.cwd,
+      input: input.body,
+    });
+  }
+
   async findOpenPr(input: {
     cwd: string;
     head: string;

@@ -9,9 +9,15 @@ import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { listEvents } from "./event-log.ts";
 import { listPendingOutbox } from "./outbox.ts";
-import { tasks } from "./schema.ts";
+import { projectRepositories, taskRepositories, tasks } from "./schema.ts";
 import { TaskPrRepository } from "./task-prs.ts";
-import { insertProject, insertRun, insertTask, migratedDatabase } from "./test-helpers.ts";
+import {
+  insertProject,
+  insertRepository,
+  insertRun,
+  insertTask,
+  migratedDatabase,
+} from "./test-helpers.ts";
 
 const url = "https://github.com/sergiowero/demo/pull/1";
 const otherUrl = "https://github.com/sergiowero/demo/pull/2";
@@ -20,21 +26,44 @@ const mergedAt = new Date("2026-10-29T17:54:13.000Z");
 function setup() {
   const db = migratedDatabase();
   const project = insertProject(db);
-  const repo = new TaskPrRepository(db);
+  const prs = new TaskPrRepository(db);
+  // Every PR of these tests is in the project's single repository.
+  const repo = {
+    recordPrOpened: (taskId: string, prUrl: string) =>
+      prs.recordPrOpened(taskId, project.repositoryId, prUrl),
+    recordPrState: prs.recordPrState.bind(prs),
+    recordPrConflict: prs.recordPrConflict.bind(prs),
+    recordPrCiFailure: prs.recordPrCiFailure.bind(prs),
+    listOpen: prs.listOpen.bind(prs),
+  };
+  const repository = db
+    .select()
+    .from(projectRepositories)
+    .where(eq(projectRepositories.id, project.repositoryId))
+    .get();
+  if (!repository) throw new Error("missing repository");
   const task = insertTask(db, project.id, { state: "completed", subState: null });
-  const row = () => db.select().from(tasks).where(eq(tasks.id, task.id)).get();
+  const row = () => {
+    const taskRow = db.select().from(tasks).where(eq(tasks.id, task.id)).get();
+    const pr = db.select().from(taskRepositories).where(eq(taskRepositories.taskId, task.id)).get();
+    return taskRow && { ...taskRow, prUrl: pr?.prUrl ?? null };
+  };
   const prEvents = () => listEvents(db, task.id).filter((e) => e.type.startsWith("task.pr_"));
-  return { db, project, repo, task, row, prEvents };
+  return { db, project, repository, prs, repo, task, row, prEvents };
 }
 
 describe("TaskPrRepository.recordPrOpened", () => {
   it("stores URL and open state with its published event", () => {
-    const { db, repo, task, row, prEvents } = setup();
+    const { db, repository, repo, task, row, prEvents } = setup();
     expect(repo.recordPrOpened(task.id, url)).toBe(true);
     expect(row()).toMatchObject({ prUrl: url, prState: "open" });
     const [event] = prEvents();
     expect(event).toMatchObject({ type: TASK_PR_OPENED, actor: "system" });
-    expect(TaskPrOpenedPayload.parse(event?.payload)).toEqual({ url, previousUrl: null });
+    expect(TaskPrOpenedPayload.parse(event?.payload)).toEqual({
+      url,
+      repository: repository.slug,
+      previousUrl: null,
+    });
     expect(listPendingOutbox(db).map((m) => m.message.topic)).toContain(TASK_PR_OPENED);
   });
 
@@ -92,7 +121,7 @@ describe("TaskPrRepository.recordPrOpened", () => {
 
 describe("TaskPrRepository.recordPrState", () => {
   it("records the merge with its time, only once, and publishes it", () => {
-    const { db, repo, task, row, prEvents } = setup();
+    const { db, repository, repo, task, row, prEvents } = setup();
     repo.recordPrOpened(task.id, url);
     expect(repo.recordPrState(task.id, { url, state: "merged", at: mergedAt })).toBe(true);
     expect(row()?.prState).toBe("merged");
@@ -100,8 +129,10 @@ describe("TaskPrRepository.recordPrState", () => {
     expect(event).toMatchObject({ type: TASK_PR_STATE_CHANGED, actor: "system" });
     expect(TaskPrStateChangedPayload.parse(event?.payload)).toEqual({
       url,
+      repository: repository.slug,
       from: "open",
       to: "merged",
+      taskPrState: "merged",
       at: mergedAt.toISOString(),
     });
     expect(listPendingOutbox(db).map((m) => m.message.topic)).toContain(TASK_PR_STATE_CHANGED);
@@ -142,14 +173,14 @@ describe("TaskPrRepository.listOpen", () => {
     repo.recordPrOpened(task.id, url);
     repo.recordPrOpened(merged.id, otherUrl);
     repo.recordPrState(merged.id, { url: otherUrl, state: "merged", at: null });
-    expect(repo.listOpen()).toEqual([{ taskId: task.id, url }]);
+    expect(repo.listOpen()).toEqual([{ taskId: task.id, repositoryId: project.repositoryId, url }]);
     expect(repo.listOpen().some((p) => p.taskId === sinPr.id)).toBe(false);
   });
 });
 
 describe("TaskPrRepository.recordPrConflict", () => {
   it("sends the completed task back to in_progress with the conflict published", () => {
-    const { db, project, repo, task, row } = setup();
+    const { db, repository, repo, task, row } = setup();
     const verifier = insertRun(db, task.id, { phase: "verify" });
     repo.recordPrOpened(task.id, url);
     expect(repo.recordPrConflict(task.id, url)).toBe(true);
@@ -158,7 +189,8 @@ describe("TaskPrRepository.recordPrConflict", () => {
     expect(conflict?.payload).toEqual({
       runId: verifier.id,
       reason: "pr_conflict",
-      baseBranch: project.baseBranch,
+      repository: repository.slug,
+      baseBranch: repository.baseBranch,
       files: [],
       output: null,
     });
@@ -192,7 +224,7 @@ describe("TaskPrRepository.recordPrConflict", () => {
 
 describe("TaskPrRepository.recordPrCiFailure", () => {
   it("sends back to implementation a completed task whose open PR has failed CI", () => {
-    const { db, project, repo, task, row } = setup();
+    const { db, repository, repo, task, row } = setup();
     const verifier = insertRun(db, task.id, { phase: "verify" });
     repo.recordPrOpened(task.id, url);
 
@@ -205,7 +237,8 @@ describe("TaskPrRepository.recordPrCiFailure", () => {
     ).toEqual({
       runId: verifier.id,
       reason: "ci_failed",
-      baseBranch: project.baseBranch,
+      repository: repository.slug,
+      baseBranch: repository.baseBranch,
       files: [],
       output: "build failed: https://github.com/o/r/actions/1",
     });
@@ -226,5 +259,43 @@ describe("TaskPrRepository.recordPrCiFailure", () => {
     insertRun(db, inProgress.id, { phase: "verify" });
     repo.recordPrOpened(inProgress.id, otherUrl);
     expect(repo.recordPrCiFailure(inProgress.id, otherUrl, "build failed")).toBe(false);
+  });
+});
+
+describe("TaskPrRepository: one PR per repository", () => {
+  it("the task's state is the aggregate of its PRs", () => {
+    const { db, project, prs, task, row } = setup();
+    const second = insertRepository(db, project.id);
+    prs.recordPrOpened(task.id, project.repositoryId, url);
+    prs.recordPrOpened(task.id, second.id, otherUrl);
+    expect(prs.listOpen().map((p) => p.repositoryId)).toEqual([project.repositoryId, second.id]);
+
+    prs.recordPrState(task.id, { url, state: "merged", at: mergedAt });
+    expect(row()?.prState).toBe("open");
+    prs.recordPrState(task.id, { url: otherUrl, state: "merged", at: mergedAt });
+    expect(row()?.prState).toBe("merged");
+    const last = listEvents(db, task.id).at(-1);
+    expect(TaskPrStateChangedPayload.parse(last?.payload)).toMatchObject({
+      repository: second.slug,
+      taskPrState: "merged",
+    });
+  });
+
+  it("a PR closed without merge leaves the task closed, and a new one reopens it", () => {
+    const { db, project, prs, task, row } = setup();
+    const second = insertRepository(db, project.id);
+    prs.recordPrOpened(task.id, project.repositoryId, url);
+    prs.recordPrOpened(task.id, second.id, otherUrl);
+    prs.recordPrState(task.id, { url, state: "closed", at: null });
+    expect(row()?.prState).toBe("closed");
+    prs.recordPrOpened(task.id, project.repositoryId, "https://github.com/sergiowero/demo/pull/3");
+    expect(row()?.prState).toBe("open");
+  });
+
+  it("rejects a repository that does not exist", () => {
+    const { prs, task } = setup();
+    expect(() => prs.recordPrOpened(task.id, crypto.randomUUID(), url)).toThrow(
+      expect.objectContaining({ code: "repository_not_found" }),
+    );
   });
 });

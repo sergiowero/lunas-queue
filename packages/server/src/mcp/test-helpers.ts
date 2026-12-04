@@ -30,6 +30,7 @@ import type {
   PhaseHookInput,
   PhaseHookResult,
   PhaseHooks,
+  TaskWorkspaces,
   TestGate,
   TestGateInput,
   TestGateResult,
@@ -98,28 +99,56 @@ export class FakePhaseHooks implements PhaseHooks {
   }
 }
 
+/** Task directories under `/tasks`; addRepository records the repositories it receives. */
+export class FakeTaskWorkspaces implements TaskWorkspaces {
+  readonly added: { taskId: string; repositoryId: string }[] = [];
+  /** Error addRepository throws, as if the worktree could not be created. */
+  failure: Error | null = null;
+  /** Called when a repository is added: lets the test record its worktree like WorktreeService. */
+  onAdd: ((taskId: string, repositoryId: string) => void) | null = null;
+
+  taskDir(taskId: string): string {
+    return `/tasks/${taskId}`;
+  }
+
+  async addRepository(taskId: string, repositoryId: string): Promise<void> {
+    if (this.failure) throw this.failure;
+    this.added.push({ taskId, repositoryId });
+    this.onAdd?.(taskId, repositoryId);
+  }
+}
+
 export class FakeCommitVerifier implements CommitVerifier {
   readonly calls: CommitCheckInput[] = [];
   absent = new Set<string>();
 
+  /** Commits of each worktree's branch; a worktree left out has every commit not in `absent`. */
+  commitsIn = new Map<string, string[]>();
+
   async missing(input: CommitCheckInput): Promise<string[]> {
     this.calls.push(input);
-    return input.commits.filter((sha) => this.absent.has(sha));
+    const own = this.commitsIn.get(input.worktreePath);
+    return input.commits.filter((sha) => (own ? !own.includes(sha) : this.absent.has(sha)));
   }
 
   dirty: string[] = [];
+  /** Uncommitted files of each worktree; a worktree left out has `dirty`. */
+  dirtyIn = new Map<string, string[]>();
 
-  async uncommitted(_worktreePath: string): Promise<string[]> {
-    return this.dirty;
+  async uncommitted(worktreePath: string): Promise<string[]> {
+    return this.dirtyIn.get(worktreePath) ?? this.dirty;
   }
 
   /** Answer of `branchHasCommits`: true simulates a branch with commits on top of the base. */
   ahead = false;
   readonly aheadCalls: { worktreePath: string; baseBranch: string }[] = [];
 
+  /** Worktrees whose branch has commits on top of the base, besides all of them with `ahead`. */
+  aheadIn = new Set<string>();
+
   async branchHasCommits(input: { worktreePath: string; baseBranch: string }): Promise<boolean> {
     this.aheadCalls.push(input);
-    return this.ahead;
+    return this.ahead || this.aheadIn.has(input.worktreePath);
   }
 
   changed: string[] | null = [];
@@ -134,9 +163,11 @@ export class FakeCommitVerifier implements CommitVerifier {
   }
 
   headSha: string | null = "a".repeat(40);
+  /** HEAD of each worktree; a worktree left out has `headSha`. */
+  headsIn = new Map<string, string>();
 
-  async head(_worktreePath: string): Promise<string | null> {
-    return this.headSha;
+  async head(worktreePath: string): Promise<string | null> {
+    return this.headsIn.get(worktreePath) ?? this.headSha;
   }
 
   /** Answer of `onlyEvidenceBetween`: true simulates intermediate commits of evidence only. */
@@ -172,17 +203,20 @@ export interface McpHarnessOptions {
 export function mcpHarness(options: McpHarnessOptions = {}) {
   const db = migratedDatabase();
   const project = insertProject(db, {
+    slug: "repo",
     testCommand: options.testCommand ?? "pnpm test",
     baseBranch: "main",
   });
   const testGate = new FakeTestGate();
   const commitVerifier = new FakeCommitVerifier();
   const phaseHooks = new FakePhaseHooks();
+  const taskWorkspaces = new FakeTaskWorkspaces();
   const app = createApp({
     db,
     testGate: options.testGate?.(db) ?? testGate,
     commitVerifier,
     phaseHooks,
+    taskWorkspaces,
     ...(options.copilotReviewers && { copilotReviewers: options.copilotReviewers }),
     ...(options.codexReviewers && { codexReviewers: options.codexReviewers }),
     ...(options.opencodeReviewers && { opencodeReviewers: options.opencodeReviewers }),
@@ -251,15 +285,24 @@ export function mcpHarness(options: McpHarnessOptions = {}) {
     return { task: t, run, call };
   }
 
-  /** Records a green submit_for_verification gate on `headSha`. */
-  function gated(taskId: string, headSha: string | null) {
+  /**
+   * Records a green submit_for_verification gate on `headSha`, of `repository` if given, in the
+   * implementation Run `runId`.
+   */
+  function gated(
+    taskId: string,
+    headSha: string | null,
+    repository?: string,
+    runId = "run-implementacion",
+  ) {
     appendEvent(db, {
       taskId,
       type: TEST_GATE_EXECUTED,
       actor: "system",
       payload: {
-        runId: "run-implementacion",
+        runId,
         trigger: "submit_for_verification",
+        ...(repository !== undefined && { repository }),
         command: "pnpm test",
         headSha,
         exitCode: 0,
@@ -316,6 +359,7 @@ export function mcpHarness(options: McpHarnessOptions = {}) {
     testGate,
     commitVerifier,
     phaseHooks,
+    taskWorkspaces,
     connect,
     task,
     session,

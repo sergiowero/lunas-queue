@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FakeApi } from "../../test/fake-api.ts";
+import { FakeApi, taskRepository } from "../../test/fake-api.ts";
 import { renderApp } from "../../test/render.tsx";
 import { CHANGE_STREAM_URL } from "../lib/live.ts";
 
@@ -128,7 +128,9 @@ function completed(fake: FakeApi, projectId: string, prState: Pr) {
     state: "completed",
     subState: null,
     prState,
-    prUrl: prState ? "https://github.com/o/r/pull/1" : null,
+    repositories: [
+      taskRepository({ prUrl: prState ? "https://github.com/o/r/pull/1" : null, prState }),
+    ],
   });
 }
 

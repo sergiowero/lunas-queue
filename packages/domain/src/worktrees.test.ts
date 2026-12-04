@@ -3,6 +3,7 @@ import {
   findOrphanWorktrees,
   taskBranch,
   taskIdFromBranch,
+  taskRepositoryIds,
   worktreeForceRemovable,
   worktreeReleased,
 } from "./worktrees.ts";
@@ -106,5 +107,43 @@ describe("findOrphanWorktrees", () => {
   it("does not touch the worktrees that LunasQ did not create", () => {
     const worktrees = [{ branch: "feature/x", path: "/wt/x" }, { path: "/wt/detached" }];
     expect(findOrphanWorktrees(worktrees, lookup)).toEqual([]);
+  });
+});
+
+describe("taskRepositoryIds", () => {
+  const repos = [
+    { id: "a", slug: "api" },
+    { id: "b", slug: "billing" },
+    { id: "c", slug: "web" },
+  ];
+  const task = (repositoryIds: string[], planned: string[] | null) => ({
+    repositories: repositoryIds.map((repositoryId) => ({
+      repositoryId,
+      worktreePath: null,
+      prUrl: null,
+      prState: null,
+    })),
+    plannedRepositories: planned,
+  });
+
+  it("refines a multi-repo task without worktrees until it has some", () => {
+    expect(taskRepositoryIds(task([], ["api"]), repos, "refine")).toEqual([]);
+    expect(taskRepositoryIds(task(["b"], ["api"]), repos, "refine")).toEqual(["b"]);
+  });
+
+  it("implements in the planned repositories plus the ones the task already has, in order", () => {
+    expect(taskRepositoryIds(task(["c"], ["billing"]), repos, "implement")).toEqual(["b", "c"]);
+  });
+
+  it("works in every repository when the spec names none and the task has none yet", () => {
+    expect(taskRepositoryIds(task([], null), repos, "verify")).toEqual(["a", "b", "c"]);
+  });
+
+  it("a spec without a list keeps a task in flight in its repositories when the project grows", () => {
+    expect(taskRepositoryIds(task(["a"], null), repos, "implement")).toEqual(["a"]);
+  });
+
+  it("a single-repository project always works in it, refinement included", () => {
+    expect(taskRepositoryIds(task([], ["x"]), [{ id: "a", slug: "api" }], "refine")).toEqual(["a"]);
   });
 });

@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { FakeApi, SPEC_CONTENT } from "../../test/fake-api.ts";
+import { FakeApi, SPEC_CONTENT, taskRepository } from "../../test/fake-api.ts";
 import { renderApp } from "../../test/render.tsx";
 import * as format from "../lib/format.ts";
 import { LANGUAGE_KEY } from "../lib/i18n.ts";
@@ -18,7 +18,7 @@ function seeded() {
     goal: "Login con email",
     tags: ["auth"],
     priority: 200,
-    worktreePath: "/w/login",
+    repositories: [taskRepository({ worktreePath: "/w/login" })],
     branch: "lunasq/login",
   });
   fake.edges.push({ taskId: task.id, dependsOnId: dep.id });
@@ -1174,5 +1174,64 @@ describe("task held without a profile", () => {
     await screen.findByRole("heading", { name: "Login con email" });
     expect(screen.queryByText(/Esta tarea espera en cola/)).toBeNull();
     expect(fake.requests.some((r) => r.path.endsWith("/hold"))).toBe(false);
+  });
+});
+
+describe("task detail with several repositories", () => {
+  it("shows the branch once, each repository's worktree and PR, and the overall PR state", async () => {
+    const fake = new FakeApi();
+    const project = fake.addProject({ name: "multi" });
+    const task = fake.addTask(project.id, {
+      goal: "Login en api y web",
+      branch: "lunasq/login",
+      state: "completed",
+      subState: null,
+      prState: "open",
+      repositories: [
+        taskRepository({
+          slug: "api",
+          worktreePath: "/w/login/api",
+          prUrl: "https://github.com/acme/api/pull/1",
+          prState: "merged",
+        }),
+        taskRepository({
+          slug: "web",
+          worktreePath: "/w/login/web",
+          prUrl: "https://github.com/acme/web/pull/2",
+          prState: "open",
+        }),
+      ],
+    });
+    renderApp(`/tasks/${task.id}`, fake);
+
+    await screen.findByRole("heading", { name: "Login en api y web" });
+    expect(screen.getAllByText("lunasq/login")).toHaveLength(1);
+    expect(screen.getByText("PRs (conjunto)").nextElementSibling?.textContent).toBe("open");
+    const api = screen.getByRole("link", { name: "https://github.com/acme/api/pull/1" });
+    const web = screen.getByRole("link", { name: "https://github.com/acme/web/pull/2" });
+    expect(api.closest("li")?.textContent).toContain("api");
+    expect(api.closest("li")?.textContent).toContain("/w/login/api");
+    expect(api.closest("li")?.textContent).toContain("(merged)");
+    expect(web.closest("li")?.textContent).toContain("/w/login/web");
+    expect(web.closest("li")?.textContent).toContain("(open)");
+    expect(screen.getByRole("button", { name: "Copiar PR de web" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copiar Worktree de api" })).toBeTruthy();
+  });
+
+  it("a repository without a PR yet shows a dash in its row", async () => {
+    const fake = new FakeApi();
+    const project = fake.addProject({ name: "multi" });
+    const task = fake.addTask(project.id, {
+      goal: "En curso",
+      repositories: [
+        taskRepository({ slug: "api", worktreePath: "/w/x/api" }),
+        taskRepository({ slug: "web", worktreePath: null }),
+      ],
+    });
+    renderApp(`/tasks/${task.id}`, fake);
+
+    const row = (await screen.findByText("/w/x/api")).closest("li");
+    expect(row?.textContent).toContain("—");
+    expect(screen.queryByRole("link", { name: /github\.com/ })).toBeNull();
   });
 });
