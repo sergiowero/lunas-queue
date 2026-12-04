@@ -206,9 +206,9 @@ describe("AgentProfileRepository.delete", () => {
     const profile = repo.create({ name: "Fast", models: fastModels });
     const project = new ProjectRepository(db).create({
       name: "alfa",
-      repo: "o/alfa",
-      baseBranch: "main",
-      localPath: "/repos/alfa",
+      repositories: [
+        { slug: "alfa", remote: "o/alfa", baseBranch: "main", localPath: "/repos/alfa" },
+      ],
       agentProfiles: { implement: profile.id, verify: profile.id },
     });
 

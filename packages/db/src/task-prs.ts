@@ -1,4 +1,5 @@
-// Tasks' PRs (ADR uw-14-adapter-github). It only touches `pr_url` and `pr_state`: the task's
+// Tasks' PRs (ADR uw-14-adapter-github, docs/decisions/multi-repo-projects.md): one per repository of
+// the task in task_repositories, with `tasks.pr_state` as their aggregate. It only touches PRs: the task's
 // state changes only through task-transitions (ADR 0007), also when a PR in conflict
 // reopens it (ADR pr-en-conflicto). Each change leaves its event published in
 // the outbox, so the scheduler recalculates the ready set when a PR is merged or closed.
@@ -19,10 +20,15 @@ import {
 import { and, asc, desc, eq, isNotNull, sql } from "drizzle-orm";
 import type { LunasqDatabase } from "./client.ts";
 import { appendEvent } from "./event-log.ts";
-import { projects, runs, tasks } from "./schema.ts";
+import { projectRepositories, runs, taskRepositories, tasks } from "./schema.ts";
+import { refreshTaskPrState } from "./task-repositories.ts";
 import { applyTransition } from "./task-transitions.ts";
 
-export type TaskPrErrorCode = "task_not_found" | "pr_already_merged" | "pr_already_open";
+export type TaskPrErrorCode =
+  | "task_not_found"
+  | "repository_not_found"
+  | "pr_already_merged"
+  | "pr_already_open";
 
 export class TaskPrError extends Error {
   readonly code: TaskPrErrorCode;
@@ -43,42 +49,68 @@ export class TaskPrRepository implements PrTrackingStore {
 
   listOpen(): TrackedPr[] {
     return this.db
-      .select({ taskId: tasks.id, url: tasks.prUrl })
-      .from(tasks)
-      .where(and(eq(tasks.prState, "open"), isNotNull(tasks.prUrl)))
-      .orderBy(asc(sql`rowid`))
+      .select({
+        taskId: taskRepositories.taskId,
+        repositoryId: taskRepositories.repositoryId,
+        url: taskRepositories.prUrl,
+      })
+      .from(taskRepositories)
+      .where(and(eq(taskRepositories.prState, "open"), isNotNull(taskRepositories.prUrl)))
+      .orderBy(asc(taskRepositories.createdAt), asc(taskRepositories.taskId))
       .all()
-      .flatMap((row) => (row.url ? [{ taskId: row.taskId, url: row.url }] : []));
+      .flatMap((row) => (row.url ? [{ ...row, url: row.url }] : []));
   }
 
-  recordPrOpened(taskId: string, url: string): boolean {
-    const payload = TaskPrOpenedPayload.parse({ url, previousUrl: null });
+  recordPrOpened(taskId: string, repositoryId: string, url: string): boolean {
+    const base = TaskPrOpenedPayload.parse({ url, previousUrl: null });
     return this.#write((tx) => {
-      const row = tx
-        .select({ prUrl: tasks.prUrl, prState: tasks.prState })
-        .from(tasks)
-        .where(eq(tasks.id, taskId))
+      const task = tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, taskId)).get();
+      if (!task) throw new TaskPrError("task_not_found", `task ${taskId} does not exist`);
+      const repo = tx
+        .select({ slug: projectRepositories.slug })
+        .from(projectRepositories)
+        .where(eq(projectRepositories.id, repositoryId))
         .get();
-      if (!row) throw new TaskPrError("task_not_found", `task ${taskId} does not exist`);
-      if (row.prUrl === url && row.prState === "open") return false;
-      if (row.prState === "merged") {
+      if (!repo) {
+        throw new TaskPrError("repository_not_found", `repository ${repositoryId} does not exist`);
+      }
+      const row = tx
+        .select({ prUrl: taskRepositories.prUrl, prState: taskRepositories.prState })
+        .from(taskRepositories)
+        .where(
+          and(eq(taskRepositories.taskId, taskId), eq(taskRepositories.repositoryId, repositoryId)),
+        )
+        .get();
+      if (row?.prUrl === url && row.prState === "open") return false;
+      if (row?.prState === "merged") {
         throw new TaskPrError(
           "pr_already_merged",
-          `the PR of ${taskId} was already merged: ${row.prUrl}`,
+          `the PR of ${taskId} in ${repo.slug} was already merged: ${row.prUrl}`,
         );
       }
       // Replacing an open PR would take it out of the poller: if a human merges it, nobody would see it.
-      if (row.prState === "open") {
-        throw new TaskPrError("pr_already_open", `task ${taskId} already has ${row.prUrl} open`);
+      if (row?.prState === "open") {
+        throw new TaskPrError(
+          "pr_already_open",
+          `task ${taskId} already has ${row.prUrl} open in ${repo.slug}`,
+        );
       }
-      tx.update(tasks).set({ prUrl: url, prState: "open" }).where(eq(tasks.id, taskId)).run();
+      tx.insert(taskRepositories)
+        .values({ taskId, repositoryId, prUrl: url, prState: "open" })
+        .onConflictDoUpdate({
+          target: [taskRepositories.taskId, taskRepositories.repositoryId],
+          set: { prUrl: url, prState: "open" },
+        })
+        .run();
+      refreshTaskPrState(tx, taskId);
+      const previousUrl = row?.prUrl && row.prUrl !== url ? row.prUrl : null;
       appendEvent(
         tx,
         {
           taskId,
           type: TASK_PR_OPENED,
           actor: "system",
-          payload: { ...payload, previousUrl: row.prUrl === url ? null : row.prUrl },
+          payload: { ...base, repository: repo.slug, previousUrl },
         },
         { publish: true },
       );
@@ -89,22 +121,36 @@ export class TaskPrRepository implements PrTrackingStore {
   recordPrState(taskId: string, observed: ObservedPrState): boolean {
     return this.#write((tx) => {
       const row = tx
-        .select({ prUrl: tasks.prUrl, prState: tasks.prState })
-        .from(tasks)
-        .where(eq(tasks.id, taskId))
+        .select({
+          repositoryId: taskRepositories.repositoryId,
+          prState: taskRepositories.prState,
+          slug: projectRepositories.slug,
+        })
+        .from(taskRepositories)
+        .innerJoin(projectRepositories, eq(projectRepositories.id, taskRepositories.repositoryId))
+        .where(and(eq(taskRepositories.taskId, taskId), eq(taskRepositories.prUrl, observed.url)))
         .get();
-      // A PR different from the current one (an old one of the task) changes nothing.
-      if (!row || row.prUrl !== observed.url) return false;
+      // A PR different from the current ones (an old one of the task) changes nothing.
+      if (!row) return false;
       const to = prStateChange(row.prState, observed.state);
       if (!to) return false;
-      tx.update(tasks)
+      tx.update(taskRepositories)
         .set({ prState: to })
-        .where(and(eq(tasks.id, taskId), eq(tasks.prState, "open"), eq(tasks.prUrl, observed.url)))
+        .where(
+          and(
+            eq(taskRepositories.taskId, taskId),
+            eq(taskRepositories.repositoryId, row.repositoryId),
+            eq(taskRepositories.prState, "open"),
+          ),
+        )
         .run();
+      const taskPrState = refreshTaskPrState(tx, taskId) ?? to;
       const payload = TaskPrStateChangedPayload.parse({
         url: observed.url,
+        repository: row.slug,
         from: "open",
         to,
+        taskPrState,
         at: observed.at?.toISOString() ?? null,
       });
       appendEvent(
@@ -134,17 +180,16 @@ export class TaskPrRepository implements PrTrackingStore {
       const row = tx
         .select({
           state: tasks.state,
-          prUrl: tasks.prUrl,
-          prState: tasks.prState,
-          baseBranch: projects.baseBranch,
+          prState: taskRepositories.prState,
+          slug: projectRepositories.slug,
+          baseBranch: projectRepositories.baseBranch,
         })
-        .from(tasks)
-        .innerJoin(projects, eq(projects.id, tasks.projectId))
-        .where(eq(tasks.id, taskId))
+        .from(taskRepositories)
+        .innerJoin(tasks, eq(tasks.id, taskRepositories.taskId))
+        .innerJoin(projectRepositories, eq(projectRepositories.id, taskRepositories.repositoryId))
+        .where(and(eq(taskRepositories.taskId, taskId), eq(taskRepositories.prUrl, url)))
         .get();
-      if (row?.state !== "completed" || row.prUrl !== url || row.prState !== "open") {
-        return false;
-      }
+      if (row?.state !== "completed" || row.prState !== "open") return false;
       // The Run of the verifier that gave the delivered pass: the event requires it and audits it.
       const verifier = tx
         .select({ id: runs.id })
@@ -164,6 +209,7 @@ export class TaskPrRepository implements PrTrackingStore {
       const payload = DeliveryConflictPayload.parse({
         runId: verifier.id,
         reason,
+        repository: row.slug,
         baseBranch: row.baseBranch,
         files: [],
         output,

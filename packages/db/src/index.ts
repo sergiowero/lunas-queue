@@ -14,6 +14,7 @@ export * from "./schema.ts";
 export * from "./settings.ts";
 export * from "./specs.ts";
 export * from "./task-prs.ts";
+export * from "./task-repositories.ts";
 export * from "./task-transitions.ts";
 export * from "./task-views.ts";
 export * from "./task-worktrees.ts";

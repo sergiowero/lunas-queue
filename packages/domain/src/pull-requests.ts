@@ -12,15 +12,26 @@ export function prStateChange(current: PrState | null, observed: PrState): Close
   return observed;
 }
 
-export type TrackedPr = { taskId: string; url: string };
+/**
+ * State of a task with several PRs (docs/decisions/multi-repo-projects.md): merged when all are
+ * merged, closed when any was closed without merge, open otherwise; null without PRs.
+ */
+export function aggregatePrState(states: readonly (PrState | null)[]): PrState | null {
+  const known = states.filter((state): state is PrState => state !== null);
+  if (known.length === 0) return null;
+  if (known.includes("closed")) return "closed";
+  return known.every((state) => state === "merged") ? "merged" : "open";
+}
+
+export type TrackedPr = { taskId: string; repositoryId: string; url: string };
 
 export type ObservedPrState = { url: string; state: PrState; at: Date | null };
 
 export interface PrTrackingStore {
   /** Tasks with an open PR: the ones the poller queries. */
   listOpen(): TrackedPr[];
-  /** Records an open PR for the task. false if it was already registered that way. */
-  recordPrOpened(taskId: string, url: string): boolean;
+  /** Records an open PR for a repository of the task. false if it was already registered that way. */
+  recordPrOpened(taskId: string, repositoryId: string, url: string): boolean;
   /** Records what was observed if it is a valid change of the task's current PR; otherwise, false. */
   recordPrState(taskId: string, observed: ObservedPrState): boolean;
   /**

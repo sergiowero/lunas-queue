@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { prStateChange } from "./pull-requests.ts";
+import { aggregatePrState, prStateChange } from "./pull-requests.ts";
 
 describe("prStateChange", () => {
   it("an open PR advances to merged or closed", () => {
@@ -17,5 +17,19 @@ describe("prStateChange", () => {
     expect(prStateChange("merged", "closed")).toBeNull();
     expect(prStateChange("closed", "open")).toBeNull();
     expect(prStateChange("closed", "merged")).toBeNull();
+  });
+});
+
+describe("aggregatePrState", () => {
+  it.each([
+    [[], null],
+    [[null], null],
+    [["open"], "open"],
+    [["merged", "open"], "open"],
+    [["merged", "merged"], "merged"],
+    [["merged", null], "merged"],
+    [["merged", "closed", "open"], "closed"],
+  ] as const)("%j → %s", (states, expected) => {
+    expect(aggregatePrState(states)).toBe(expected);
   });
 });

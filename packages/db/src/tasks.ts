@@ -41,6 +41,7 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { LunasqDatabase } from "./client.ts";
 import { appendEvent } from "./event-log.ts";
 import { projects, taskDependencies, taskInstructions, tasks } from "./schema.ts";
+import { loadTaskRepositories } from "./task-repositories.ts";
 import { applyTransition, type TransitionTaskResult, transitionTask } from "./task-transitions.ts";
 
 export type TaskRepositoryErrorCode =
@@ -78,14 +79,25 @@ type Reader = Pick<LunasqDatabase, "select">;
 
 export type TaskListFilter = TaskListQuery;
 
-function toTask(row: Row): Task {
-  const result = Task.safeParse(row);
+function toTask(row: Row, repositories: TaskRepositoryView[] = []): Task {
+  const result = Task.safeParse({ ...row, repositories });
   if (!result.success) {
     throw new TaskRepositoryError("invalid_row", `invalid task in ${row.id}`, undefined, {
       cause: result.error,
     });
   }
   return result.data;
+}
+
+type TaskRepositoryView = Task["repositories"][number];
+
+/** Tasks with their repositories, read in one query for all of them. */
+export function withRepositories(db: Reader, rows: Row[]): Task[] {
+  const repos = loadTaskRepositories(
+    db,
+    rows.map((r) => r.id),
+  );
+  return rows.map((row) => toTask(row, repos.get(row.id) ?? []));
 }
 
 function findRow(db: Reader, taskId: string): Row | undefined {
@@ -176,7 +188,7 @@ export class TaskRepository implements DependencyGraphReader {
 
   get(taskId: string): Task | null {
     const row = findRow(this.db, taskId);
-    return row ? toTask(row) : null;
+    return row ? (withRepositories(this.db, [row])[0] ?? null) : null;
   }
 
   /** The task's phase instructions, oldest first. null if the task does not exist. */
@@ -248,7 +260,7 @@ export class TaskRepository implements DependencyGraphReader {
 
   /** Highest priority first; ties by age. */
   list(filter: TaskListFilter = {}): Task[] {
-    return this.db
+    const rows = this.db
       .select()
       .from(tasks)
       .where(
@@ -258,8 +270,8 @@ export class TaskRepository implements DependencyGraphReader {
         ),
       )
       .orderBy(desc(tasks.priority), asc(tasks.createdAt), asc(sql`rowid`))
-      .all()
-      .map(toTask);
+      .all();
+    return withRepositories(this.db, rows);
   }
 
   /** Replaces the present fields and records task.updated with those that changed. */
@@ -277,12 +289,12 @@ export class TaskRepository implements DependencyGraphReader {
         from[field] = current[field];
         to[field] = next;
       }
-      if (Object.keys(to).length === 0) return toTask(current);
+      if (Object.keys(to).length === 0) return withRepositories(tx, [current])[0] as Task;
       const [row] = tx.update(tasks).set(to).where(eq(tasks.id, taskId)).returning().all();
       if (!row) throw new Error("task update without a row");
       const payload = { from, to } as TaskUpdatedPayload;
       appendEvent(tx, { taskId, type: TASK_UPDATED, actor: "human", payload });
-      return toTask(row);
+      return withRepositories(tx, [row])[0] as Task;
     });
   }
 

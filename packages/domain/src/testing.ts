@@ -56,27 +56,49 @@ export function sampleProfiles(...profiles: AgentProfile[]): InMemoryAgentProfil
  * Complete and validated project, as a ProjectConfigReader returns it. Every phase selects
  * DEFAULT_SAMPLE_PROFILE unless `agentProfiles` says otherwise.
  */
-export function sampleProject(name: string, overrides: Partial<ProjectCreate> = {}): Project {
+export function sampleProject(
+  name: string,
+  overrides: Partial<ProjectCreate> & {
+    /** Shortcuts for the single repository of a sample project. */
+    testCommand?: string | null;
+    bootstrap?: string | null;
+    baseBranch?: string;
+    localPath?: string;
+  } = {},
+): Project {
   const now = new Date();
   const { id } = DEFAULT_SAMPLE_PROFILE;
+  const { testCommand, bootstrap, baseBranch, localPath, ...rest } = overrides;
+  const parsed = ProjectCreate.parse({
+    name,
+    repositories: [
+      {
+        slug: name.toLowerCase().replace(/[^a-z0-9._-]+/g, "-"),
+        remote: `sergiowero/${name}`,
+        baseBranch: baseBranch ?? "main",
+        localPath: localPath ?? `/repos/${name}`,
+        testCommand: testCommand ?? null,
+        bootstrap: bootstrap ?? null,
+      },
+    ],
+    ...rest,
+    agentProfiles: rest.agentProfiles ?? {
+      refine: id,
+      implement: id,
+      verify: id,
+      deliver: id,
+    },
+  });
   return Project.parse({
-    testCommand: null,
-    bootstrap: null,
     icon: null,
     color: null,
-    ...ProjectCreate.parse({
-      name,
-      repo: `sergiowero/${name}`,
-      baseBranch: "main",
-      localPath: `/repos/${name}`,
-      ...overrides,
-      agentProfiles: overrides.agentProfiles ?? {
-        refine: id,
-        implement: id,
-        verify: id,
-        deliver: id,
-      },
-    }),
+    ...parsed,
+    repositories: parsed.repositories.map((repo) => ({
+      testCommand: null,
+      bootstrap: null,
+      ...repo,
+      id: repo.id ?? fakeUuid(),
+    })),
     id: fakeUuid(),
     createdAt: now,
     updatedAt: now,

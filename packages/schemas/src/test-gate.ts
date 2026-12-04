@@ -15,6 +15,8 @@ export const TestGateExecutedPayload = z
   .strictObject({
     runId: z.string().min(1),
     trigger: TestGateTrigger,
+    // Slug of the repository whose suite ran; absent in events from before multi-repo projects.
+    repository: z.string().min(1).optional(),
     // null if the project has no test command.
     command: z.string().min(1).nullable(),
     // Commit of the worktree on which the suite ran; null if it could not be read.

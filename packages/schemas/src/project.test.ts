@@ -16,15 +16,34 @@ import {
   ProjectIcon,
   ProjectLimits,
   ProjectUpdate,
+  projectRepository,
   unassignedPhases,
 } from "./index.ts";
 
-const validCreate = {
-  name: "lunas-queue",
-  repo: "sergiowero/lunas-queue",
+const validRepo = {
+  slug: "lunas-queue",
+  remote: "sergiowero/lunas-queue",
   baseBranch: "main",
   localPath: "/Users/sergio/workspace/lunas-queue",
 };
+
+const validCreate = { name: "lunas-queue", repositories: [validRepo] };
+
+/** validCreate with its single repository changed. */
+const withRepo = (overrides: Record<string, unknown>) => ({
+  ...validCreate,
+  repositories: [{ ...validRepo, ...overrides }],
+});
+
+/** A stored repository, as the DB returns it. */
+const storedRepo = (overrides: Record<string, unknown> = {}) => ({
+  ...validRepo,
+  id: crypto.randomUUID(),
+  provider: "github",
+  testCommand: null,
+  bootstrap: null,
+  ...overrides,
+});
 
 const uuid = () => crypto.randomUUID();
 
@@ -212,7 +231,7 @@ describe("ProjectLimits", () => {
 });
 
 describe("ProjectCreate", () => {
-  it("applies defaults for profiles and limits", () => {
+  it("applies defaults for profiles, limits and the provider", () => {
     const project = ProjectCreate.parse(validCreate);
     expect(project.agentProfiles).toEqual({
       refine: null,
@@ -221,45 +240,79 @@ describe("ProjectCreate", () => {
       deliver: null,
     });
     expect(project.limits).toEqual({});
-    expect(project.testCommand).toBeUndefined();
+    expect(project.repositories[0]?.provider).toBe("github");
+    expect(project.repositories[0]?.testCommand).toBeUndefined();
   });
 
-  it("accepts test command and bootstrap", () => {
-    const project = ProjectCreate.parse({
-      ...validCreate,
+  it("accepts test command and bootstrap per repository", () => {
+    const project = ProjectCreate.parse(
+      withRepo({ testCommand: "pnpm test", bootstrap: "pnpm install" }),
+    );
+    expect(project.repositories[0]).toMatchObject({
       testCommand: "pnpm test",
       bootstrap: "pnpm install",
     });
-    expect(project).toMatchObject({ testCommand: "pnpm test", bootstrap: "pnpm install" });
+  });
+
+  it("accepts several repositories in order", () => {
+    const project = ProjectCreate.parse({
+      ...validCreate,
+      repositories: [
+        validRepo,
+        { ...validRepo, slug: "billing", remote: "acme/billing", localPath: "/r/billing" },
+      ],
+    });
+    expect(project.repositories.map((r) => r.slug)).toEqual(["lunas-queue", "billing"]);
   });
 
   it.each([
-    ["repo sin owner", { repo: "lunas-queue" }],
-    ["repo con url", { repo: "https://github.com/sergiowero/lunas-queue" }],
-    ["relative path", { localPath: "workspace/lunas-queue" }],
-    ["empty branch", { baseBranch: "" }],
-    ["empty name", { name: " " }],
-    ["empty test command", { testCommand: "" }],
-    ["a phase profile that is not an id", { agentProfiles: { verify: { kind: "claude" } } }],
-  ])("rejects %s", (_label, overrides) => {
-    expect(ProjectCreate.safeParse({ ...validCreate, ...overrides }).success).toBe(false);
+    ["remote sin owner", withRepo({ remote: "lunas-queue" })],
+    ["remote con url", withRepo({ remote: "https://github.com/sergiowero/lunas-queue" })],
+    ["relative path", withRepo({ localPath: "workspace/lunas-queue" })],
+    ["empty branch", withRepo({ baseBranch: "" })],
+    ["empty test command", withRepo({ testCommand: "" })],
+    ["a slug with uppercase", withRepo({ slug: "Billing" })],
+    ["a slug with a slash", withRepo({ slug: "a/b" })],
+    ["an unknown provider", withRepo({ provider: "gitlab" })],
+    ["empty name", { ...validCreate, name: " " }],
+    ["no repositories", { ...validCreate, repositories: [] }],
+    [
+      "a phase profile that is not an id",
+      { ...validCreate, agentProfiles: { verify: { kind: "claude" } } },
+    ],
+  ])("rejects %s", (_label, input) => {
+    expect(ProjectCreate.safeParse(input).success).toBe(false);
+  });
+
+  it.each([
+    ["slug", { slug: "lunas-queue", localPath: "/r/other" }],
+    ["localPath", { slug: "other", localPath: "/Users/sergio/workspace/lunas-queue" }],
+  ])("rejects a duplicated %s", (field, second) => {
+    const result = ProjectCreate.safeParse({
+      ...validCreate,
+      repositories: [validRepo, { ...validRepo, ...second }],
+    });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.path).toEqual(["repositories", 1, field]);
   });
 
   it("rejects unknown fields", () => {
     expect(ProjectCreate.safeParse({ ...validCreate, id: "x" }).success).toBe(false);
+    expect(ProjectCreate.safeParse({ ...validCreate, repo: "a/b" }).success).toBe(false);
   });
 });
 
 describe("ProjectUpdate", () => {
   it("is partial and applies no defaults", () => {
-    expect(ProjectUpdate.parse({ baseBranch: "develop" })).toEqual({ baseBranch: "develop" });
+    expect(ProjectUpdate.parse({ name: "other" })).toEqual({ name: "other" });
   });
 
-  it("allows deleting the test command and bootstrap with null", () => {
-    expect(ProjectUpdate.parse({ testCommand: null, bootstrap: null })).toEqual({
-      testCommand: null,
-      bootstrap: null,
+  it("replaces the repositories, keeping the ids of the ones it updates", () => {
+    const id = uuid();
+    const patch = ProjectUpdate.parse({
+      repositories: [{ ...validRepo, id, testCommand: null, bootstrap: null }],
     });
+    expect(patch.repositories?.[0]).toMatchObject({ id, testCommand: null, bootstrap: null });
   });
 
   it("validates the phase profiles", () => {
@@ -269,39 +322,38 @@ describe("ProjectUpdate", () => {
 });
 
 describe("Project", () => {
-  it("includes id and timestamps", () => {
+  it("includes id, timestamps and its repositories", () => {
     const now = new Date();
     const project = Project.parse({
       ...ProjectCreate.parse(validCreate),
       id: crypto.randomUUID(),
-      testCommand: null,
-      bootstrap: null,
+      repositories: [storedRepo()],
       icon: null,
       color: null,
       createdAt: now,
       updatedAt: now,
     });
     expect(project.createdAt).toBe(now);
+    expect(projectRepository(project, "lunas-queue")?.remote).toBe("sergiowero/lunas-queue");
+    expect(projectRepository(project, "missing")).toBeUndefined();
   });
 });
 
 describe("normalization and format", () => {
   it.each(["/r/a/", "/r/./a", "//r//a", "/r/b/../a"])("normaliza %s a /r/a", (localPath) => {
-    expect(ProjectCreate.parse({ ...validCreate, localPath }).localPath).toBe("/r/a");
+    expect(ProjectCreate.parse(withRepo({ localPath })).repositories[0]?.localPath).toBe("/r/a");
   });
 
   it.each(["/", "/..", "/./"])("rejects the root (%s)", (localPath) => {
-    expect(ProjectCreate.safeParse({ ...validCreate, localPath }).success).toBe(false);
+    expect(ProjectCreate.safeParse(withRepo({ localPath })).success).toBe(false);
   });
 
   it("accepts owners with an underscore", () => {
-    expect(ProjectCreate.safeParse({ ...validCreate, repo: "user_corp/repo.js" }).success).toBe(
-      true,
-    );
+    expect(ProjectCreate.safeParse(withRepo({ remote: "user_corp/repo.js" })).success).toBe(true);
   });
 
-  it.each(["-x/y", "x/..", "x/.", "_x/y"])("rejects the repo %s", (repo) => {
-    expect(ProjectCreate.safeParse({ ...validCreate, repo }).success).toBe(false);
+  it.each(["-x/y", "x/..", "x/.", "_x/y"])("rejects the remote %s", (remote) => {
+    expect(ProjectCreate.safeParse(withRepo({ remote })).success).toBe(false);
   });
 
   it("limits the phase timeout to one week", () => {
@@ -397,8 +449,7 @@ describe("project icon and color", () => {
     const base = {
       ...ProjectCreate.parse(validCreate),
       id: crypto.randomUUID(),
-      testCommand: null,
-      bootstrap: null,
+      repositories: [storedRepo()],
       createdAt: now,
       updatedAt: now,
     };

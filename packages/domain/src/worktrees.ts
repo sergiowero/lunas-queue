@@ -69,30 +69,71 @@ export function findOrphanWorktrees<W extends { branch?: string }>(
   return orphans;
 }
 
+/** One repository a task works in (docs/decisions/multi-repo-projects.md). */
+export type TaskRepositoryRecord = {
+  repositoryId: string;
+  /** Saved only when the worktree is ready (bootstrap included) and deleted when it is removed. */
+  worktreePath: string | null;
+  prUrl: string | null;
+  prState: PrState | null;
+};
+
 export type TaskWorktreeRecord = WorktreeTaskView & {
   id: string;
   /** Task number (#N): identifies the task in the herdr labels. */
   number: number;
   projectId: string;
+  /** The same branch in every repository of the task. */
   branch: string | null;
-  /** Saved only when the worktree is ready (bootstrap included) and deleted when it is removed. */
-  worktreePath: string | null;
+  /** Repositories the task already works in, in the project's order. */
+  repositories: TaskRepositoryRecord[];
+  /**
+   * Slugs the approved spec declares (the ones implementation works in); null without an approved
+   * spec or when the spec does not name them, which means all the project's repositories.
+   */
+  plannedRepositories: string[] | null;
 };
 
-/** Read and write port of the task branch and worktree: db implements it. */
+/** Read and write port of the task branch and its worktrees: db implements it. */
 export interface TaskWorktreeStore {
   get(taskId: string): TaskWorktreeRecord | null;
-  /** Throws if the task does not exist. */
-  recordWorktree(taskId: string, worktree: { branch: string; worktreePath: string }): void;
+  /** Adds the repository to the task if it was not there. Throws if the task does not exist. */
+  recordWorktree(
+    taskId: string,
+    worktree: { repositoryId: string; branch: string; worktreePath: string },
+  ): void;
   /** Keeps the branch: `worktree remove` does not delete it. */
-  clearWorktreePath(taskId: string): void;
+  clearWorktreePath(taskId: string, repositoryId: string): void;
 }
 
 /**
- * Id of the herdr workspace of each project (docs/design.md §Dispatch sequence, step 2). It is
- * a hint: herdr is ephemeral and `ensureWorkspace` revalidates it; db implements it.
+ * Id of the herdr workspace of each repository of a project (docs/design.md §Dispatch sequence,
+ * step 2). It is a hint: herdr is ephemeral and `ensureWorkspace` revalidates it; db implements it.
  */
 export interface ProjectWorkspaceStore {
-  get(projectId: string): string | null;
-  record(projectId: string, workspaceId: string): void;
+  get(repositoryId: string): string | null;
+  record(repositoryId: string, workspaceId: string): void;
+}
+
+/**
+ * Repositories a task works in when the agent of `phase` runs: the ones it already has, plus in
+ * implementation, verification and delivery the ones the approved spec declares (all of them when it
+ * declares none). A project with a single repository always works in it, refinement included.
+ */
+export function taskRepositoryIds(
+  task: Pick<TaskWorktreeRecord, "repositories" | "plannedRepositories">,
+  repositories: readonly { id: string; slug: string }[],
+  phase: "refine" | "implement" | "verify" | "deliver",
+): string[] {
+  const ids = new Set(task.repositories.map((r) => r.repositoryId));
+  if (repositories.length === 1) {
+    for (const repo of repositories) ids.add(repo.id);
+  } else if (phase !== "refine") {
+    const planned = task.plannedRepositories;
+    for (const repo of repositories) {
+      if (planned === null || planned.includes(repo.slug)) ids.add(repo.id);
+    }
+  }
+  // In the project's order, so every phase sees the folders the same way.
+  return repositories.filter((repo) => ids.has(repo.id)).map((repo) => repo.id);
 }

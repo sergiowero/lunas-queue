@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { afterEach } from "vitest";
 import { type LunasqDatabase, migrateDatabase, openDatabase } from "./client.ts";
-import { agentProfiles, projects, runs, tasks } from "./schema.ts";
+import { agentProfiles, projectRepositories, projects, runs, tasks } from "./schema.ts";
 
 const opened: { db: LunasqDatabase; dir: string }[] = [];
 
@@ -88,23 +88,60 @@ function defaultPhaseProfiles(db: LunasqDatabase): Record<string, unknown> {
  */
 export function insertProject(
   db: LunasqDatabase,
-  overrides: Partial<typeof projects.$inferInsert> = {},
+  overrides: Partial<typeof projects.$inferInsert> &
+    Partial<
+      Pick<
+        typeof projectRepositories.$inferInsert,
+        "slug" | "remote" | "baseBranch" | "localPath" | "testCommand" | "bootstrap"
+      >
+    > = {},
 ) {
   seq += 1;
-  const assigned = overrides.agentProfiles ?? defaultPhaseProfiles(db);
+  const { slug, remote, baseBranch, localPath, testCommand, bootstrap, ...project } = overrides;
+  const assigned = project.agentProfiles ?? defaultPhaseProfiles(db);
   const [row] = db
     .insert(projects)
-    .values({
-      name: `proyecto-${seq}`,
-      repo: `sergiowero/proyecto-${seq}`,
-      baseBranch: "main",
-      localPath: `/tmp/proyecto-${seq}`,
-      ...overrides,
-      agentProfiles: assigned,
-    })
+    .values({ name: `proyecto-${seq}`, ...project, agentProfiles: assigned })
     .returning()
     .all();
   if (!row) throw new Error("project insert without a row");
+  const repository = insertRepository(db, row.id, {
+    slug: slug ?? `proyecto-${seq}`,
+    remote: remote ?? `sergiowero/proyecto-${seq}`,
+    baseBranch: baseBranch ?? "main",
+    localPath: localPath ?? `/tmp/proyecto-${seq}`,
+    testCommand: testCommand ?? null,
+    bootstrap: bootstrap ?? null,
+  });
+  return { ...row, repositoryId: repository.id };
+}
+
+/** Adds a repository to a project, after the ones it has. */
+export function insertRepository(
+  db: LunasqDatabase,
+  projectId: string,
+  overrides: Partial<typeof projectRepositories.$inferInsert> = {},
+) {
+  seq += 1;
+  const position = db
+    .select({ id: projectRepositories.id })
+    .from(projectRepositories)
+    .where(eq(projectRepositories.projectId, projectId))
+    .all().length;
+  const [row] = db
+    .insert(projectRepositories)
+    .values({
+      projectId,
+      slug: `repo-${seq}`,
+      remote: `sergiowero/repo-${seq}`,
+      baseBranch: "main",
+      localPath: `/tmp/repo-${seq}`,
+      position,
+      ...overrides,
+    })
+    .returning()
+    .all();
+  if (!row) throw new Error("repository insert without a row");
   return row;
 }
 

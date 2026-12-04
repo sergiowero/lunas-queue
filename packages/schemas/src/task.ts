@@ -84,6 +84,16 @@ const Note = z.string().min(1).max(2000);
 export const TaskCancel = z.strictObject({ note: Note.optional() });
 export type TaskCancel = z.infer<typeof TaskCancel>;
 
+/** A repository of a task: its worktree while it has one and the PR delivered from it. */
+export const TaskRepository = z.strictObject({
+  repositoryId: z.uuid(),
+  slug: z.string().min(1),
+  worktreePath: z.string().nullable(),
+  prUrl: z.string().nullable(),
+  prState: PrState.nullable(),
+});
+export type TaskRepository = z.infer<typeof TaskRepository>;
+
 export const Task = z.strictObject({
   id: z.uuid(),
   number: TaskNumber,
@@ -99,10 +109,13 @@ export const Task = z.strictObject({
   verificationIteration: z.int().min(0),
   // Iteration at which the current verification cycle began; never above verificationIteration.
   verificationCycleStart: z.int().min(0),
+  // The same branch name in every repository of the task.
   branch: z.string().nullable(),
-  worktreePath: z.string().nullable(),
-  prUrl: z.string().nullable(),
+  // Aggregate of the PRs of its repositories (docs/decisions/multi-repo-projects.md): merged when all
+  // are merged, closed when any was closed without merge, otherwise open; null without PRs.
   prState: PrState.nullable(),
+  // Repositories the task works in, in the project's order: each with its worktree and PR.
+  repositories: z.array(TaskRepository),
   riskLabel: RiskLabel.nullable(),
   // Result of a task completed without code (submit_result); null if it was delivered with a PR.
   resultKind: ResultKind.nullable(),
