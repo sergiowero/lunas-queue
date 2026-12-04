@@ -1,6 +1,6 @@
 # 0012 — Worktree lifecycle: deterministic branch, bootstrap before persisting and orphans
 
-- Status: accepted
+- Status: accepted; amended by [multi-repo-projects](multi-repo-projects.md): the worktree, the fetch, the bootstrap, the locks and the orphans are per repository of the project, the branch is the same in each, and `remove` goes through every repository
 - Date: 2026-10-29
 - Unit: UW-09 · Code: `packages/domain/src/worktrees.ts`, `packages/db/src/task-worktrees.ts`, `packages/adapters/src/process/`, `listWorktrees` in `packages/adapters/src/herdr/`, `packages/server/src/worktrees/`
 
