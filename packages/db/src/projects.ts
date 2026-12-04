@@ -13,7 +13,7 @@ import { and, asc, eq, inArray, notInArray } from "drizzle-orm";
 import { agentProfileExists } from "./agent-profiles.ts";
 import type { LunasqDatabase } from "./client.ts";
 import { appendEvent } from "./event-log.ts";
-import { projectRepositories, projects, taskRepositories } from "./schema.ts";
+import { projectRepositories, projects, taskRepositories, tasks } from "./schema.ts";
 
 export type ProjectRepositoryErrorCode =
   | "conflict"
@@ -150,14 +150,15 @@ type RepositoryValues = ReturnType<typeof ProjectCreate.parse>["repositories"];
  * others and deletes the missing ones. A repository that tasks still use is not deleted.
  */
 function writeRepositories(tx: TxWrite, projectId: string, repos: RepositoryValues): void {
-  const current = new Set(
+  const slugs = new Map(
     tx
-      .select({ id: projectRepositories.id })
+      .select({ id: projectRepositories.id, slug: projectRepositories.slug })
       .from(projectRepositories)
       .where(eq(projectRepositories.projectId, projectId))
       .all()
-      .map((r) => r.id),
+      .map((r) => [r.id, r.slug]),
   );
+  const current = new Set(slugs.keys());
   const unknown = repos.find((repo) => repo.id !== undefined && !current.has(repo.id));
   if (unknown) {
     throw new ProjectRepositoryError(
@@ -166,6 +167,25 @@ function writeRepositories(tx: TxWrite, projectId: string, repos: RepositoryValu
     );
   }
   const kept = repos.flatMap((repo) => (repo.id === undefined ? [] : [repo.id]));
+  // Specs, gate events and the task folders name repositories by slug: a rename is only safe
+  // when no task of the project is still alive.
+  const renamed = repos.find((repo) => repo.id !== undefined && slugs.get(repo.id) !== repo.slug);
+  if (renamed) {
+    const live = tx
+      .select({ id: tasks.id })
+      .from(tasks)
+      .where(
+        and(eq(tasks.projectId, projectId), notInArray(tasks.state, ["completed", "cancelled"])),
+      )
+      .limit(1)
+      .get();
+    if (live) {
+      throw new ProjectRepositoryError(
+        "repository_in_use",
+        `the slug of ${slugs.get(renamed.id as string)} cannot change while tasks of the project are in progress`,
+      );
+    }
+  }
   const removed = [...current].filter((id) => !kept.includes(id));
   if (removed.length > 0) {
     const used = tx

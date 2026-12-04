@@ -117,8 +117,10 @@ export interface ProjectWorkspaceStore {
 
 /**
  * Repositories a task works in when the agent of `phase` runs: the ones it already has, plus in
- * implementation, verification and delivery the ones the approved spec declares (all of them when it
- * declares none). A project with a single repository always works in it, refinement included.
+ * implementation, verification and delivery the ones the approved spec declares. A spec without a
+ * list was approved while the project had one repository: it means all of them only for a task that
+ * has none yet, so adding a repository to the project does not enlarge the tasks in flight. A
+ * project with a single repository always works in it, refinement included.
  */
 export function taskRepositoryIds(
   task: Pick<TaskWorktreeRecord, "repositories" | "plannedRepositories">,
@@ -130,8 +132,9 @@ export function taskRepositoryIds(
     for (const repo of repositories) ids.add(repo.id);
   } else if (phase !== "refine") {
     const planned = task.plannedRepositories;
+    const all = planned === null && ids.size === 0;
     for (const repo of repositories) {
-      if (planned === null || planned.includes(repo.slug)) ids.add(repo.id);
+      if (all || planned?.includes(repo.slug)) ids.add(repo.id);
     }
   }
   // In the project's order, so every phase sees the folders the same way.

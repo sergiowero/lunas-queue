@@ -135,8 +135,12 @@ describe("taskRepositoryIds", () => {
     expect(taskRepositoryIds(task(["c"], ["billing"]), repos, "implement")).toEqual(["b", "c"]);
   });
 
-  it("works in every repository when the spec names none", () => {
+  it("works in every repository when the spec names none and the task has none yet", () => {
     expect(taskRepositoryIds(task([], null), repos, "verify")).toEqual(["a", "b", "c"]);
+  });
+
+  it("a spec without a list keeps a task in flight in its repositories when the project grows", () => {
+    expect(taskRepositoryIds(task(["a"], null), repos, "implement")).toEqual(["a"]);
   });
 
   it("a single-repository project always works in it, refinement included", () => {

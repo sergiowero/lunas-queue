@@ -114,10 +114,16 @@ function holdsSlot(task: SchedulerTask): boolean {
   );
 }
 
-/** A dependency is satisfied by its merged PR or by being completed with a Result (ADR 0007). */
+/**
+ * A dependency is satisfied by its merged PRs or by being completed with a Result (ADR 0007). The
+ * merged PRs only count once delivery finished (completed, or cancelled afterwards): a multi-repo
+ * delivery that stopped halfway can have every recorded PR merged while a repository has none yet
+ * (docs/decisions/multi-repo-projects.md).
+ */
 function satisfies(dep: SchedulerTask | undefined): boolean {
   if (!dep) return false;
-  return dep.prState === "merged" || (dep.state === "completed" && Boolean(dep.resultKind));
+  if (dep.state === "completed") return dep.prState === "merged" || Boolean(dep.resultKind);
+  return dep.state === "cancelled" && dep.prState === "merged";
 }
 
 /** A dependency that will no longer be delivered: its dependent would wait forever. */

@@ -19,7 +19,7 @@ import {
   worktreeForceRemovable,
   worktreeReleased,
 } from "@lunasq/domain";
-import { type Project, type ProjectRepository, taskLabel } from "@lunasq/schemas";
+import { evidencePath, type Project, type ProjectRepository, taskLabel } from "@lunasq/schemas";
 import { KeyedLock } from "./keyed-lock.ts";
 
 export const DEFAULT_BOOTSTRAP_TIMEOUT_MS = 30 * 60_000;
@@ -192,6 +192,14 @@ export class WorktreeService {
       const branch = task.branch ?? taskBranch(taskId);
       let removed = false;
       const recorded = new Set(task.repositories.map((r) => r.repositoryId));
+      // The evidence file is written in every worktree but only committed where a PR carries it:
+      // in the others it is an untracked copy that would make the removal fail as dirty forever.
+      if (task.repositories.some((r) => r.prUrl !== null)) {
+        for (const row of task.repositories) {
+          if (row.prUrl !== null || row.worktreePath === null) continue;
+          await rm(join(row.worktreePath, evidencePath(taskId)), { force: true });
+        }
+      }
       // Every repository, not only the recorded ones: a worktree whose bootstrap failed exists
       // without a task_repositories row.
       for (const repo of project.repositories) {

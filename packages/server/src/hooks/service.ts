@@ -261,7 +261,10 @@ export class HookService {
     }
     const results: HookPointResult[] = [];
     for (const { repo, worktree } of targets) {
-      results.push(await this.runInRepository(input, project, repo, worktree));
+      const result = await this.runInRepository(input, project, repo, worktree);
+      results.push(result);
+      // A block already escalated the task: the other repositories' scripts must not run on it.
+      if (result.outcome === "blocked") break;
     }
     return combineResults(point, results);
   }

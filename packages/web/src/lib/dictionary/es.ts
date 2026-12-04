@@ -409,7 +409,7 @@ export const es = {
     profile_in_use: "El perfil lo usan proyectos y no se puede eliminar.",
     profile_not_found: "El perfil elegido ya no existe.",
     repository_in_use:
-      "No se puede quitar un repositorio en el que trabajan tareas. Vuelve a añadirlo o espera a que terminen.",
+      "No se puede quitar un repositorio en el que trabajan tareas, ni cambiar su slug mientras haya tareas en curso. Deshaz el cambio o espera a que terminen.",
     repository_not_found:
       "Uno de los repositorios ya no existe en el proyecto. Cierra el formulario y vuelve a abrirlo.",
   } as Record<string, string>,

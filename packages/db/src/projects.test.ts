@@ -2,7 +2,7 @@ import { projectConfigReaderContract } from "@lunasq/domain/testing";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { ProjectRepository, ProjectRepositoryError } from "./projects.ts";
-import { events, projectRepositories, projects, taskRepositories } from "./schema.ts";
+import { events, projectRepositories, projects, taskRepositories, tasks } from "./schema.ts";
 import { insertAgentProfile, insertProject, insertTask, migratedDatabase } from "./test-helpers.ts";
 
 // A phase profile the schema rejects: it is not an id.
@@ -394,6 +394,27 @@ describe("ProjectRepository: repositories", () => {
     );
     expect(inUse).toMatchObject({ code: "repository_in_use" });
     expect(repo.get(project.id)).toEqual(project);
+  });
+
+  it("renames a slug only while no task of the project is alive", () => {
+    const { db, repo } = repository();
+    const project = repo.create({ name: "suite", repositories: [mainRepo, billing] });
+    const ids = project.repositories.map((r) => r.id);
+    const renamed = (slug: string) => ({
+      repositories: [
+        { ...mainRepo, id: ids[0] },
+        { ...billing, id: ids[1], slug },
+      ],
+    });
+    const task = insertTask(db, project.id, { state: "in_progress" });
+
+    expect(errorOf(() => repo.update(project.id, renamed("invoices")))).toMatchObject({
+      code: "repository_in_use",
+    });
+    expect(repo.get(project.id)).toEqual(project);
+
+    db.update(tasks).set({ state: "completed" }).where(eq(tasks.id, task.id)).run();
+    expect(repo.update(project.id, renamed("invoices"))?.repositories[1]?.slug).toBe("invoices");
   });
 
   it("a checkout already used by another project's repository is a localPath conflict", () => {

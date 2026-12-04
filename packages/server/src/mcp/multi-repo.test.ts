@@ -186,6 +186,26 @@ describe("submit_verdict with several repositories", () => {
     expect(h.testGate.calls).toEqual([]);
   });
 
+  it("a pass only compares the repositories of the last implementation round", async () => {
+    const { h, inBilling } = multiRepo();
+    const { task, run, call } = await h.ready("verify", verifying);
+    inBilling(task.id);
+    // An earlier round gated billing; after a reject the implementer reverted it to its base,
+    // so the last round only gated repo.
+    h.gated(task.id, "b".repeat(40), "billing");
+    h.gated(task.id, "a".repeat(40), "repo", "run-retrabajo");
+    h.commitVerifier.headsIn.set("/wt/billing", "c".repeat(40));
+
+    const result = await call("submit_verdict", {
+      handoff: h.verdictFor("verification-pass", run),
+    });
+
+    expect(result).toEqual({ isError: false, body: { verdict: "pass" } });
+    expect(h.testGate.calls.map((c) => [c.repository, c.trigger])).toEqual([
+      ["repo", "verdict_pass"],
+    ]);
+  });
+
   it("a pass runs the suite again in every gated repository", async () => {
     const { h, inBilling } = multiRepo();
     const { task, run, call } = await h.ready("verify", verifying);

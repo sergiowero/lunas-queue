@@ -758,7 +758,7 @@ describe("repositories of a project in the form", () => {
     await user.click(within(dialog).getByRole("button", { name: "Guardar cambios" }));
 
     expect((await screen.findByRole("alert")).textContent).toContain(
-      "No se puede quitar un repositorio en el que trabajan tareas.",
+      "No se puede quitar un repositorio en el que trabajan tareas",
     );
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(fake.projects[0]?.repositories).toHaveLength(2);

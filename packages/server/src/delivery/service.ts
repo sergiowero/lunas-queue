@@ -193,9 +193,17 @@ export class DeliveryService {
     // Only the repositories whose branch has commits on top of their base get a PR; the
     // others are released without one (docs/decisions/multi-repo-projects.md).
     const changed: Target[] = [];
+    // A repository whose PR was already merged is done: a delivery after a conflict in another
+    // repository's PR must not open a second one with what is left (the squashed commits).
+    const merged = new Set(
+      this.#tasks
+        .get(taskId)
+        ?.repositories.filter((r) => r.prState === "merged")
+        .map((r) => r.repositoryId),
+    );
     for (const worktree of repositories) {
       const repo = project.repositories.find((r) => r.id === worktree.repositoryId);
-      if (!repo) continue;
+      if (!repo || merged.has(repo.id)) continue;
       await git.fetch({ cwd: worktree.path, remote: this.#remote, branch: repo.baseBranch });
       const onto = `${this.#remote}/${repo.baseBranch}`;
       const commits = await git.listCommits({ cwd: worktree.path, base: onto });

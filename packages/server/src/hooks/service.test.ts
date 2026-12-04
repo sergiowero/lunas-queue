@@ -13,7 +13,13 @@ import {
   type ProcessInput,
 } from "@lunasq/adapters";
 import { listEvents, ProjectRepository, TaskWorktreeRepository } from "@lunasq/db";
-import { insertProject, insertTask, migratedDatabase } from "@lunasq/db/test-helpers";
+import {
+  insertProject,
+  insertRepository,
+  insertTask,
+  insertTaskRepository,
+  migratedDatabase,
+} from "@lunasq/db/test-helpers";
 import { DEFAULT_HOOK_TIMEOUT_SECONDS, taskBranch } from "@lunasq/domain";
 import { HOOK_EXECUTED, HOOK_POINT_COMPLETED } from "@lunasq/schemas";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -201,6 +207,23 @@ describe("HookService.run", () => {
       a.runner.calls.map((c) => scriptPath(c).split("/").slice(0, -1).join("/")),
     );
     expect(dirs.size).toBe(2);
+  });
+
+  it("a block in one repository stops the point: the next repositories do not run", async () => {
+    const { db, project, task, git, worktrees, runner, service } = await setup();
+    const billing = insertRepository(db, project.id, { slug: "billing" });
+    git.addCheckout(billing.localPath, { branch: "main", tree: baseTree });
+    insertTaskRepository(db, task.id, project.repositoryId, { worktreePath: "/wt/repo" });
+    insertTaskRepository(db, task.id, billing.id, { worktreePath: "/wt/billing" });
+    worktrees.ensure.mockRejectedValueOnce(new Error("bootstrap_failed"));
+
+    const res = await service.run({ taskId: task.id, point: "before_delivery" });
+
+    expect(res).toMatchObject({ outcome: "blocked", escalated: true });
+    expect(worktrees.ensure.mock.calls.map((c) => (c as unknown[])[1])).toEqual([
+      project.repositoryId,
+    ]);
+    expect(runner.calls).toEqual([]);
   });
 
   it("a failure preparing the execution (e.g. the worktree) blocks and is recorded", async () => {

@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +16,7 @@ import {
   ProjectRepository,
   ProjectWorkspaceRepository,
   SpecRepository,
+  TaskPrRepository,
   TaskWorktreeRepository,
 } from "@lunasq/db";
 import {
@@ -17,6 +26,7 @@ import {
   migratedDatabase,
 } from "@lunasq/db/test-helpers";
 import { taskBranch } from "@lunasq/domain";
+import { evidencePath } from "@lunasq/schemas";
 import { specContentExample } from "@lunasq/schemas/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isWorktreeError, WorktreeService } from "./service.ts";
@@ -637,6 +647,37 @@ describe("WorktreeService.remove", () => {
     await expect(lstat(ws.path)).rejects.toThrow();
 
     expect(await service.remove(task.id)).toEqual({ removed: false });
+  });
+
+  it("drops the untracked evidence copy of the repositories without a PR, never of the others", async () => {
+    const { db, project, service, tasks, repoBySlug } = setup({
+      firstSlug: "web",
+      extraRepos: ["api"],
+    });
+    const task = insertTask(db, project.id);
+    await service.ensureTask(task.id, "implement");
+    // Real folders standing in for the two worktrees, each with its copy of the evidence.
+    const copies = new Map<string, string>();
+    for (const slug of ["web", "api"]) {
+      const folder = tempDir();
+      const file = join(folder, evidencePath(task.id));
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(file, "# evidence\n");
+      tasks.recordWorktree(task.id, {
+        repositoryId: repoBySlug(slug).id,
+        branch: taskBranch(task.id),
+        worktreePath: folder,
+      });
+      copies.set(slug, file);
+    }
+    new TaskPrRepository(db).recordPrOpened(task.id, repoBySlug("web").id, "https://x/pull/1");
+
+    // Not forced, as for a merged task: herdr refuses untracked files, so the copy in api would
+    // leak its worktree.
+    await service.remove(task.id);
+
+    expect(existsSync(copies.get("api") ?? "")).toBe(false);
+    expect(existsSync(copies.get("web") ?? "")).toBe(true);
   });
 
   it("removes a worktree whose bootstrap failed, which has no task_repositories row", async () => {

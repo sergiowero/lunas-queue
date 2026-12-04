@@ -827,20 +827,30 @@ export class LunasqMcpService {
   }
 
   /**
-   * Sha that the last green `submit_for_verification` gate of each repository tested, by slug.
+   * Sha that each repository's gate tested in the last successful `submit_for_verification`, by
+   * slug. Only that round counts: a repository the implementer later reverted to its base is not
+   * gated again, and an older head of it would make every pass fail with head_changed. The gates are
+   * the last check of a submit, so a round that went through is the trailing green events of the
+   * last run that gated; any earlier round of that run ends in a red one.
    * Events from before multi-repo projects carry no repository: they count for the first one.
    */
   #gatedHeads(taskId: string, project: Project): Map<string, string> {
-    const heads = new Map<string, string>();
-    const legacy = project.repositories[0]?.slug;
+    const gates: TestGateExecutedPayload[] = [];
     for (const event of listEvents(this.#db, taskId)) {
       if (event.type !== TEST_GATE_EXECUTED) continue;
       const payload = TestGateExecutedPayload.safeParse(event.payload);
-      if (!payload.success || payload.data.trigger !== "submit_for_verification") continue;
-      const slug = payload.data.repository ?? legacy;
-      if (slug === undefined) continue;
-      if (payload.data.passed && payload.data.headSha) heads.set(slug, payload.data.headSha);
-      else heads.delete(slug);
+      if (payload.success && payload.data.trigger === "submit_for_verification") {
+        gates.push(payload.data);
+      }
+    }
+    const lastRun = gates.at(-1)?.runId;
+    const ofRun = gates.filter((gate) => gate.runId === lastRun);
+    const round = ofRun.slice(ofRun.findLastIndex((gate) => !gate.passed || !gate.headSha) + 1);
+    const heads = new Map<string, string>();
+    const legacy = project.repositories[0]?.slug;
+    for (const gate of round) {
+      const slug = gate.repository ?? legacy;
+      if (slug !== undefined && gate.headSha) heads.set(slug, gate.headSha);
     }
     return heads;
   }

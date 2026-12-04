@@ -285,14 +285,22 @@ export function mcpHarness(options: McpHarnessOptions = {}) {
     return { task: t, run, call };
   }
 
-  /** Records a green submit_for_verification gate on `headSha`, of `repository` if given. */
-  function gated(taskId: string, headSha: string | null, repository?: string) {
+  /**
+   * Records a green submit_for_verification gate on `headSha`, of `repository` if given, in the
+   * implementation Run `runId`.
+   */
+  function gated(
+    taskId: string,
+    headSha: string | null,
+    repository?: string,
+    runId = "run-implementacion",
+  ) {
     appendEvent(db, {
       taskId,
       type: TEST_GATE_EXECUTED,
       actor: "system",
       payload: {
-        runId: "run-implementacion",
+        runId,
         trigger: "submit_for_verification",
         ...(repository !== undefined && { repository }),
         command: "pnpm test",

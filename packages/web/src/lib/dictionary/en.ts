@@ -409,7 +409,7 @@ export const en: Dictionary = {
     profile_in_use: "Projects use the profile, so it cannot be deleted.",
     profile_not_found: "The chosen profile no longer exists.",
     repository_in_use:
-      "A repository that tasks work in cannot be removed. Add it back or wait for them to finish.",
+      "A repository that tasks work in cannot be removed, and a slug cannot change while tasks are in progress. Undo the change or wait for them to finish.",
     repository_not_found:
       "One of the repositories no longer exists in the project. Close the form and open it again.",
   },

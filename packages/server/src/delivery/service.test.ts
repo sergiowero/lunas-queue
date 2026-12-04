@@ -648,6 +648,23 @@ describe("DeliveryService with several repositories", () => {
     expect(github.created).toEqual([]);
   });
 
+  it("does not open another PR in a repository whose PR is already merged", async () => {
+    const { h, billing, github, service, commitIn } = threeRepos();
+    await commitIn(WORKTREE, "src/order.ts");
+    // billing's PR was squash-merged; its branch still has the commits that the squash replaced.
+    await commitIn(BILLING, "src/invoice.ts");
+    insertTaskRepository(h.db, h.task.id, billing.id, {
+      prUrl: "https://github.com/o/billing/pull/9",
+      prState: "merged",
+    });
+
+    const result = await service.deliver(h.task.id);
+
+    expect(result).toMatchObject({ status: "delivered" });
+    expect(github.created.map((c) => c.cwd)).toEqual([WORKTREE]);
+    expect(h.git.remoteBranch(BILLING, BRANCH)).toBeNull();
+  });
+
   it("escalates when no repository has commits", async () => {
     const { h, github, service } = threeRepos();
     const result = await service.deliver(h.task.id);
