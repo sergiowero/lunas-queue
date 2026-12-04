@@ -1,6 +1,6 @@
 import { screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { FakeApi } from "../../test/fake-api.ts";
+import { FakeApi, projectRepository, taskRepository } from "../../test/fake-api.ts";
 import { renderApp } from "../../test/render.tsx";
 
 describe("per-project board", () => {
@@ -18,8 +18,8 @@ describe("per-project board", () => {
       goal: "Entregada",
       state: "completed",
       subState: null,
-      prUrl: "https://github.com/o/r/pull/7",
       prState: "merged",
+      repositories: [taskRepository({ prUrl: "https://github.com/o/r/pull/7", prState: "merged" })],
     });
     fake.addTask(other.id, { goal: "Ajena" });
     renderApp(`/projects/${project.id}`, fake);
@@ -69,12 +69,47 @@ describe("per-project board", () => {
 
   it("lists the projects at /projects", async () => {
     const fake = new FakeApi();
-    const project = fake.addProject({ name: "lunas-queue", repo: "sergiowero/lunas-queue" });
+    const project = fake.addProject({
+      name: "lunas-queue",
+      repositories: [projectRepository({ remote: "sergiowero/lunas-queue" })],
+    });
     renderApp("/projects", fake);
     expect(await screen.findByRole("link", { name: "lunas-queue" })).toHaveProperty(
       "href",
       expect.stringContaining(`/projects/${project.id}`),
     );
     expect(screen.getByText("sergiowero/lunas-queue")).toBeTruthy();
+  });
+
+  it("a task with several PRs shows one link per repository, named after it", async () => {
+    const fake = new FakeApi();
+    const project = fake.addProject({ name: "multi" });
+    fake.addTask(project.id, {
+      goal: "Dos PRs",
+      state: "completed",
+      subState: null,
+      prState: "open",
+      repositories: [
+        taskRepository({
+          slug: "api",
+          prUrl: "https://github.com/acme/api/pull/1",
+          prState: "merged",
+        }),
+        taskRepository({
+          slug: "web",
+          prUrl: "https://github.com/acme/web/pull/2",
+          prState: "open",
+        }),
+      ],
+    });
+    renderApp(`/projects/${project.id}`, fake);
+
+    const column = within(await screen.findByRole("region", { name: "Completed" }));
+    expect(column.getByRole("link", { name: "api: PR merged" }).getAttribute("href")).toBe(
+      "https://github.com/acme/api/pull/1",
+    );
+    expect(column.getByRole("link", { name: "web: PR open" }).getAttribute("href")).toBe(
+      "https://github.com/acme/web/pull/2",
+    );
   });
 });

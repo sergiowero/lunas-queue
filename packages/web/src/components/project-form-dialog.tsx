@@ -1,7 +1,9 @@
 // Creation (ProjectCreate) and editing (ProjectUpdate) of projects, ADR 0008. Validation is the
 // server's; here only its issues are shown. On create, empty fields are not sent so that
 // the server defaults apply; on edit everything is sent, because PATCH replaces each present
-// field and `null` clears the optional commands.
+// field and `null` clears the optional commands. The repositories are an ordered list (the first
+// is the primary, docs/decisions/multi-repo-projects.md): the list sent replaces the project's,
+// so an existing repository keeps its id and a removed one is simply left out.
 import type {
   AgentProfile,
   AgentProviderSettings,
@@ -10,6 +12,7 @@ import type {
   ProjectColor,
   ProjectCreate,
   ProjectIcon,
+  ProjectRepositoryInput,
   ProjectUpdate,
 } from "@lunasq/schemas";
 import { PROJECT_COLORS, PROJECT_ICONS } from "@lunasq/schemas";
@@ -22,7 +25,7 @@ import { errorText } from "../lib/error-text.ts";
 import { useT } from "../lib/i18n.ts";
 import { queries } from "../lib/queries.ts";
 import { cn } from "../lib/utils.ts";
-import { ProjectIconGlyph } from "./icons.tsx";
+import { PlusIcon, ProjectIconGlyph } from "./icons.tsx";
 import { PROJECT_COLOR_SWATCH, ProjectLabel } from "./project-label.tsx";
 import { Button } from "./ui/button.tsx";
 import { Dialog } from "./ui/dialog.tsx";
@@ -53,22 +56,93 @@ function disabledKinds(
   return [...new Set(profile.models.map((m) => m.kind).filter((kind) => !providers[kind]))];
 }
 
+/** Path of a validation issue; a repository's fields are named after its position in the form. */
+function issuePath(path: string[], t: Dictionary): string {
+  const [head, index, ...rest] = path;
+  if (head === "repositories" && index !== undefined && /^\d+$/.test(index)) {
+    const repository = t.projectForm.repositoryN(Number(index) + 1);
+    return rest.length > 0 ? `${repository} · ${rest.join(".")}` : repository;
+  }
+  return path.join(".") || t.common.body;
+}
+
 function describe(error: Error, t: Dictionary): string {
   if (error instanceof ApiError && error.issues.length > 0) {
-    return error.issues.map((i) => `${i.path.join(".") || t.common.body}: ${i.message}`).join("; ");
+    return error.issues.map((i) => `${issuePath(i.path, t)}: ${i.message}`).join("; ");
+  }
+  // A unique name or local path already taken: the server says which field.
+  if (error instanceof ApiError && error.code === "conflict") {
+    const field = error.body.field;
+    const text = typeof field === "string" ? t.projectForm.conflict[field] : undefined;
+    if (text) return text;
   }
   return errorText(error, t);
+}
+
+type RepositoryFields = {
+  /** Stable key of the row while the form is open. */
+  key: string;
+  /** Id of an existing repository; it is sent back so the server keeps it. */
+  id?: string;
+  slug: string;
+  /** The slug follows the remote's name until the person writes their own. */
+  slugTouched: boolean;
+  remote: string;
+  baseBranch: string;
+  localPath: string;
+  testCommand: string;
+  bootstrap: string;
+};
+
+let rowSeq = 0;
+const rowKey = () => {
+  rowSeq += 1;
+  return `repository-${rowSeq}`;
+};
+
+function emptyRepository(): RepositoryFields {
+  return {
+    key: rowKey(),
+    slug: "",
+    slugTouched: false,
+    remote: "",
+    baseBranch: "main",
+    localPath: "",
+    testCommand: "",
+    bootstrap: "",
+  };
+}
+
+function initialRepositories(project?: Json<Project>): RepositoryFields[] {
+  if (!project) return [emptyRepository()];
+  return project.repositories.map((repo) => ({
+    key: rowKey(),
+    id: repo.id,
+    slug: repo.slug,
+    slugTouched: true,
+    remote: repo.remote,
+    baseBranch: repo.baseBranch,
+    localPath: repo.localPath,
+    testCommand: repo.testCommand ?? "",
+    bootstrap: repo.bootstrap ?? "",
+  }));
+}
+
+/** Slug suggested from the remote's name (`owner/My.Repo` → `my.repo`), valid for the schema. */
+export function suggestSlug(remote: string): string {
+  const name = remote.trim().split("/").at(-1) ?? "";
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[^a-z0-9]+/, "")
+    .slice(0, 64);
 }
 
 const optionalInt = (text: string) => (text.trim() === "" ? undefined : Number(text));
 
 type FormValues = {
   name: string;
-  repo: string;
-  baseBranch: string;
-  localPath: string;
-  testCommand: string;
-  bootstrap: string;
+  repositories: RepositoryFields[];
   /** A ProjectIcon key; "" is none. */
   icon: ProjectIcon | "";
   /** A ProjectColor key; "" is none. */
@@ -92,6 +166,18 @@ function initialPhases(project?: Json<Project>): Record<Phase, PhaseFields> {
 function optionalCommand(key: "testCommand" | "bootstrap", text: string, editing: boolean) {
   if (text.trim() !== "") return { [key]: text.trim() };
   return editing ? { [key]: null } : {};
+}
+
+function repositoryInput(repo: RepositoryFields, editing: boolean): ProjectRepositoryInput {
+  return {
+    ...(repo.id !== undefined && { id: repo.id }),
+    slug: repo.slug.trim(),
+    remote: repo.remote.trim(),
+    baseBranch: repo.baseBranch,
+    localPath: repo.localPath,
+    ...optionalCommand("testCommand", repo.testCommand, editing),
+    ...optionalCommand("bootstrap", repo.bootstrap, editing),
+  };
 }
 
 /** On create, "none" is not sent (the server leaves it null); on edit, null clears the field. */
@@ -124,16 +210,134 @@ function buildInput(form: FormValues, editing: boolean): ProjectCreate | Project
   };
   return {
     name: form.name,
-    repo: form.repo,
-    baseBranch: form.baseBranch,
-    localPath: form.localPath,
-    ...optionalCommand("testCommand", form.testCommand, editing),
-    ...optionalCommand("bootstrap", form.bootstrap, editing),
+    repositories: form.repositories.map((repo) => repositoryInput(repo, editing)),
     ...optionalChoice("icon", form.icon, editing),
     ...optionalChoice("color", form.color, editing),
     ...(Object.keys(agentProfiles).length > 0 && { agentProfiles }),
     ...((editing || Object.keys(limits).length > 0) && { limits }),
   };
+}
+
+function RepositoryRow({
+  repo,
+  index,
+  count,
+  onChange,
+  onMove,
+  onRemove,
+}: {
+  repo: RepositoryFields;
+  index: number;
+  count: number;
+  onChange: (patch: Partial<RepositoryFields>) => void;
+  onMove: (by: -1 | 1) => void;
+  onRemove: () => void;
+}) {
+  const t = useT();
+  const n = index + 1;
+  const id = (field: string) => `${repo.key}-${field}`;
+  return (
+    <fieldset className="relative flex flex-col gap-3 rounded-lg border border-border bg-surface-secondary/40 p-4">
+      <legend className="eyebrow float-left">{t.projectForm.repositoryN(n)}</legend>
+      <div className="absolute top-2 right-2">
+        <div className="flex gap-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={t.projectForm.moveRepositoryUp(n)}
+            title={t.projectForm.moveRepositoryUp(n)}
+            disabled={index === 0}
+            onClick={() => onMove(-1)}
+          >
+            <span aria-hidden="true">↑</span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={t.projectForm.moveRepositoryDown(n)}
+            title={t.projectForm.moveRepositoryDown(n)}
+            disabled={index === count - 1}
+            onClick={() => onMove(1)}
+          >
+            <span aria-hidden="true">↓</span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={t.projectForm.removeRepository(n)}
+            disabled={count === 1}
+            className="hover:text-danger-text"
+            onClick={onRemove}
+          >
+            {t.projectForm.remove}
+          </Button>
+        </div>
+      </div>
+      <div className="flex flex-col gap-4 sm:flex-row">
+        <div className="flex flex-1 flex-col gap-1.5">
+          <Label htmlFor={id("remote")}>{t.projectForm.remote}</Label>
+          <Input
+            id={id("remote")}
+            required
+            value={repo.remote}
+            onChange={(e) => onChange({ remote: e.target.value })}
+            placeholder="owner/name"
+          />
+        </div>
+        <div className="flex flex-col gap-1.5 sm:w-40">
+          <Label htmlFor={id("slug")}>{t.projectForm.slug}</Label>
+          <Input
+            id={id("slug")}
+            required
+            value={repo.slug}
+            onChange={(e) => onChange({ slug: e.target.value })}
+            placeholder="web"
+          />
+        </div>
+      </div>
+      <div className="flex flex-col gap-4 sm:flex-row">
+        <div className="flex flex-1 flex-col gap-1.5">
+          <Label htmlFor={id("local-path")}>{t.projectForm.localPath}</Label>
+          <Input
+            id={id("local-path")}
+            required
+            value={repo.localPath}
+            onChange={(e) => onChange({ localPath: e.target.value })}
+            placeholder={t.projectForm.localPathPlaceholder}
+          />
+        </div>
+        <div className="flex flex-col gap-1.5 sm:w-40">
+          <Label htmlFor={id("base-branch")}>{t.projectForm.baseBranch}</Label>
+          <Input
+            id={id("base-branch")}
+            required
+            value={repo.baseBranch}
+            onChange={(e) => onChange({ baseBranch: e.target.value })}
+          />
+        </div>
+      </div>
+      <div className="flex flex-col gap-4 sm:flex-row">
+        <div className="flex flex-1 flex-col gap-1.5">
+          <Label htmlFor={id("test-command")}>{t.projectForm.testCommand}</Label>
+          <Input
+            id={id("test-command")}
+            value={repo.testCommand}
+            onChange={(e) => onChange({ testCommand: e.target.value })}
+            placeholder="pnpm test"
+          />
+        </div>
+        <div className="flex flex-1 flex-col gap-1.5">
+          <Label htmlFor={id("bootstrap")}>{t.projectForm.bootstrap}</Label>
+          <Input
+            id={id("bootstrap")}
+            value={repo.bootstrap}
+            onChange={(e) => onChange({ bootstrap: e.target.value })}
+            placeholder="pnpm install"
+          />
+        </div>
+      </div>
+    </fieldset>
+  );
 }
 
 export function ProjectFormDialog({
@@ -149,11 +353,7 @@ export function ProjectFormDialog({
   const profiles = useQuery(queries.agentProfiles());
   const providers = useQuery(queries.providerSettings());
   const [name, setName] = useState(project?.name ?? "");
-  const [repo, setRepo] = useState(project?.repo ?? "");
-  const [baseBranch, setBaseBranch] = useState(project?.baseBranch ?? "main");
-  const [localPath, setLocalPath] = useState(project?.localPath ?? "");
-  const [testCommand, setTestCommand] = useState(project?.testCommand ?? "");
-  const [bootstrap, setBootstrap] = useState(project?.bootstrap ?? "");
+  const [repositories, setRepositories] = useState(() => initialRepositories(project));
   const [icon, setIcon] = useState<ProjectIcon | "">(project?.icon ?? "");
   const [color, setColor] = useState<ProjectColor | "">(project?.color ?? "");
   const [concurrency, setConcurrency] = useState(String(project?.limits.concurrency ?? ""));
@@ -171,6 +371,24 @@ export function ProjectFormDialog({
     },
   });
 
+  const setRepository = (key: string, patch: Partial<RepositoryFields>) =>
+    setRepositories((current) =>
+      current.map((repo) => {
+        if (repo.key !== key) return repo;
+        const next = { ...repo, ...patch };
+        if (patch.slug !== undefined) next.slugTouched = patch.slug !== "";
+        if (patch.remote !== undefined && !next.slugTouched) next.slug = suggestSlug(patch.remote);
+        return next;
+      }),
+    );
+  const moveRepository = (index: number, by: -1 | 1) =>
+    setRepositories((current) => {
+      const next = [...current];
+      const [moved] = next.splice(index, 1);
+      if (moved) next.splice(index + by, 0, moved);
+      return next;
+    });
+
   const setPhase = (phase: Phase, patch: Partial<PhaseFields>) =>
     setPhases((current) => ({ ...current, [phase]: { ...current[phase], ...patch } }));
 
@@ -180,11 +398,7 @@ export function ProjectFormDialog({
       buildInput(
         {
           name,
-          repo,
-          baseBranch,
-          localPath,
-          testCommand,
-          bootstrap,
+          repositories,
           icon,
           color,
           concurrency,
@@ -213,55 +427,33 @@ export function ProjectFormDialog({
             onChange={(e) => setName(e.target.value)}
           />
         </div>
-        <div className="flex flex-col gap-4 sm:flex-row">
-          <div className="flex flex-1 flex-col gap-1.5">
-            <Label htmlFor="project-repo">{t.projectForm.repo}</Label>
-            <Input
-              id="project-repo"
-              required
-              value={repo}
-              onChange={(e) => setRepo(e.target.value)}
-              placeholder="owner/name"
+        <fieldset className="flex flex-col gap-3">
+          <legend className="mb-1 text-[13px] font-semibold">{t.projectForm.repositories}</legend>
+          <p className="-mt-1 text-xs text-muted-foreground">{t.projectForm.repositoriesHelp}</p>
+          {repositories.map((repo, index) => (
+            <RepositoryRow
+              key={repo.key}
+              repo={repo}
+              index={index}
+              count={repositories.length}
+              onChange={(patch) => setRepository(repo.key, patch)}
+              onMove={(by) => moveRepository(index, by)}
+              onRemove={() =>
+                setRepositories((current) => current.filter((r) => r.key !== repo.key))
+              }
             />
+          ))}
+          <div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setRepositories((current) => [...current, emptyRepository()])}
+            >
+              <PlusIcon />
+              {t.projectForm.addRepository}
+            </Button>
           </div>
-          <div className="flex flex-col gap-1.5 sm:w-40">
-            <Label htmlFor="project-base-branch">{t.projectForm.baseBranch}</Label>
-            <Input
-              id="project-base-branch"
-              required
-              value={baseBranch}
-              onChange={(e) => setBaseBranch(e.target.value)}
-            />
-          </div>
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="project-local-path">{t.projectForm.localPath}</Label>
-          <Input
-            id="project-local-path"
-            required
-            value={localPath}
-            onChange={(e) => setLocalPath(e.target.value)}
-            placeholder={t.projectForm.localPathPlaceholder}
-          />
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="project-test-command">{t.projectForm.testCommand}</Label>
-          <Input
-            id="project-test-command"
-            value={testCommand}
-            onChange={(e) => setTestCommand(e.target.value)}
-            placeholder="pnpm test"
-          />
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="project-bootstrap">{t.projectForm.bootstrap}</Label>
-          <Input
-            id="project-bootstrap"
-            value={bootstrap}
-            onChange={(e) => setBootstrap(e.target.value)}
-            placeholder="pnpm install"
-          />
-        </div>
+        </fieldset>
 
         <div className="flex flex-col gap-3 rounded-lg border border-border bg-surface-secondary/40 p-4">
           <fieldset className="flex flex-col gap-1">

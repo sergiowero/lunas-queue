@@ -61,13 +61,25 @@ export function ProjectsPage() {
               </CardTitle>
             </CardHeader>
             <CardContent className="flex flex-1 flex-col gap-1 text-sm text-muted-foreground">
-              <p className="truncate font-mono text-[13px] text-text-secondary">{project.repo}</p>
-              <p>
-                {t.projectsPage.baseBranch}{" "}
-                <span className="font-mono text-[13px] text-text-secondary">
-                  {project.baseBranch}
-                </span>
-              </p>
+              <ul
+                aria-label={t.projectsPage.repositoriesAria(project.name)}
+                className="flex flex-col gap-1"
+              >
+                {project.repositories.map((repo) => (
+                  <li key={repo.id} className="flex min-w-0 flex-col">
+                    <span className="flex min-w-0 items-baseline gap-2">
+                      <span className="shrink-0 font-medium text-text">{repo.slug}</span>
+                      <span className="truncate font-mono text-[13px] text-text-secondary">
+                        {repo.remote}
+                      </span>
+                    </span>
+                    <span className="text-xs">
+                      {t.projectsPage.baseBranch}{" "}
+                      <span className="font-mono text-text-secondary">{repo.baseBranch}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
               {unassignedPhases(project.agentProfiles).length > 0 && (
                 <Badge variant="destructive" className="mt-2 max-w-full whitespace-normal">
                   {t.projectsPage.missingProfile(

@@ -2,7 +2,7 @@
 // hand. The FakeApi acts as scheduler and agents; the human only uses the UI.
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { FakeApi } from "./fake-api.ts";
+import { FakeApi, taskRepository } from "./fake-api.ts";
 import { renderApp } from "./render.tsx";
 
 const section = async (name: string) => within(await screen.findByRole("region", { name }));
@@ -43,9 +43,14 @@ describe("end-to-end flow from the UI", () => {
     const verify = fake.startRun(taskId, "verify");
     fake.endRun(verify.id, { handoff: { verdict: "pass" } });
     fake.transition(taskId, "completed", null, {
-      prUrl: "https://github.com/sergiowero/lunas-queue/pull/42",
       prState: "open",
-      worktreePath: "/w/login",
+      repositories: [
+        taskRepository({
+          prUrl: "https://github.com/sergiowero/lunas-queue/pull/42",
+          prState: "open",
+          worktreePath: "/w/login",
+        }),
+      ],
     });
     fake.evidence.set(taskId, "# Evidencia\n\n## Run verify\n\nVeredicto: pass");
     await refresh();

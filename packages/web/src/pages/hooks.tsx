@@ -1,11 +1,14 @@
 // Per-project hooks view (docs/design.md §Per-phase hooks): what is in the base branch's lunasq/hooks/
-// and the latest executions per task. Read-only: hooks are changed by PR.
+// and the latest executions per task. Read-only: hooks are changed by PR. Each repository of the
+// project has its own hooks: with several, a selector chooses which one is listed.
 import type { HookExecutionView, HookPoint, HookView } from "@lunasq/schemas";
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
+import { useState } from "react";
 import { type ExecutionsState, HookCard } from "../components/hooks/hook-card.tsx";
 import { Muted, Section } from "../components/section.tsx";
 import { EmptyState, Loading, QueryError } from "../components/status.tsx";
+import { Label, Select } from "../components/ui/input.tsx";
 import type { Json } from "../lib/api.ts";
 import { useDocumentTitle } from "../lib/document-title.ts";
 import { useT } from "../lib/i18n.ts";
@@ -54,14 +57,23 @@ export function HooksPage() {
   const t = useT();
   const { projectId } = route.useParams();
   const projects = useQuery(queries.projects());
-  const hooks = useQuery(queries.projectHooks(projectId));
-  const executions = useQuery(queries.hookExecutions(projectId));
   const project = projects.data?.find((p) => p.id === projectId);
+  const [selected, setSelected] = useState<string | null>(null);
+  // The selected repository, or the primary one; without the project yet, the server's default.
+  const repository =
+    project?.repositories.find((r) => r.id === selected) ?? project?.repositories[0];
+  const hooks = useQuery({
+    ...queries.projectHooks(projectId, repository?.id),
+    enabled: project !== undefined,
+  });
+  const executions = useQuery(queries.hookExecutions(projectId));
   useDocumentTitle(project ? t.hooksPage.title(project.name) : null);
 
   if (projects.error) return <QueryError error={projects.error} />;
   if (!projects.data) return <Loading />;
-  if (!project) return <EmptyState>{t.board.notFound}</EmptyState>;
+  if (!project || !repository) return <EmptyState>{t.board.notFound}</EmptyState>;
+  // The listing says which repository it was read from; until it arrives, the selected one.
+  const listedSlug = hooks.data?.repository ?? repository.slug;
 
   const executionsOf = (point: HookPoint): Execution[] | "loading" | "failed" =>
     executions.data
@@ -83,13 +95,14 @@ export function HooksPage() {
         <h1 className="text-2xl font-semibold tracking-tight">{t.hooksPage.title(project.name)}</h1>
         <p className="text-sm text-muted-foreground">
           {t.hooksPage.asIn}
-          {project.baseBranch}
+          {repository.baseBranch}
           {hooks.data && (
             <>
               {" "}
               (<code className="font-mono text-xs">{hooks.data.baseRef.slice(0, 7)}</code>)
             </>
           )}
+          {t.hooksPage.ofRepository(listedSlug)}
           {t.hooksPage.changedByPr}
           <Link
             to="/projects/$projectId"
@@ -99,6 +112,23 @@ export function HooksPage() {
             {t.hooksPage.backToBoard}
           </Link>
         </p>
+        {project.repositories.length > 1 && (
+          <div className="mt-2 flex items-center gap-2">
+            <Label htmlFor="hooks-repository">{t.hooksPage.repository}</Label>
+            <Select
+              id="hooks-repository"
+              className="w-auto"
+              value={repository.id}
+              onChange={(e) => setSelected(e.target.value)}
+            >
+              {project.repositories.map((repo) => (
+                <option key={repo.id} value={repo.id}>
+                  {repo.slug} ({repo.remote})
+                </option>
+              ))}
+            </Select>
+          </div>
+        )}
       </div>
       {hooks.error ? (
         <QueryError error={hooks.error} />

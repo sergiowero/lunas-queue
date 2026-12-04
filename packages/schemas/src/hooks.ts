@@ -102,6 +102,8 @@ export type HookView = z.infer<typeof HookView>;
 
 /** The hooks of a project in `lunasq/hooks/` of the base branch, per point and in execution order. */
 export const ProjectHooksView = z.strictObject({
+  // Slug of the repository whose base branch the hooks were read from.
+  repository: z.string().min(1),
   baseRef: commitSha,
   // Error of lunasq/hooks/config; with it, the displayed settings are the defaults.
   configError: z.string().nullable(),

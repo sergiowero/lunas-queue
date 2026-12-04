@@ -320,7 +320,21 @@ export const es = {
     editTitle: "Editar proyecto",
     newTitle: "Nuevo proyecto",
     name: "Nombre",
-    repo: "Repositorio",
+    repositories: "Repositorios",
+    repositoriesHelp:
+      "El primero es el principal. El slug es la carpeta del repositorio dentro del directorio de la tarea.",
+    repositoryN: (n: number) => `Repositorio ${n}`,
+    slug: "Slug",
+    remote: "Remoto",
+    addRepository: "Añadir repositorio",
+    removeRepository: (n: number) => `Quitar el repositorio ${n}`,
+    moveRepositoryUp: (n: number) => `Subir el repositorio ${n}`,
+    moveRepositoryDown: (n: number) => `Bajar el repositorio ${n}`,
+    remove: "Quitar",
+    conflict: {
+      name: "Ya existe un proyecto con ese nombre.",
+      localPath: "Esa ruta local ya la usa un repositorio de otro proyecto.",
+    } as Record<string, string>,
     baseBranch: "Rama base",
     localPath: "Ruta local",
     localPathPlaceholder: "/ruta/absoluta/al/repo",
@@ -394,6 +408,10 @@ export const es = {
     instruction_limit: "Esta tarea ya tiene el máximo de 50 instrucciones.",
     profile_in_use: "El perfil lo usan proyectos y no se puede eliminar.",
     profile_not_found: "El perfil elegido ya no existe.",
+    repository_in_use:
+      "No se puede quitar un repositorio en el que trabajan tareas. Vuelve a añadirlo o espera a que terminen.",
+    repository_not_found:
+      "Uno de los repositorios ya no existe en el proyecto. Cierra el formulario y vuelve a abrirlo.",
   } as Record<string, string>,
   columns: {
     task: "Tarea",
@@ -430,6 +448,7 @@ export const es = {
     emptyRest: "No hay otras tareas completadas.",
     pr: "PR",
     prButton: (state: string) => `PR ${state}`,
+    prButtonOf: (slug: string, state: string) => `${slug}: PR ${state}`,
     completedAt: "Completada",
   },
   board: {
@@ -445,6 +464,7 @@ export const es = {
     new: "Nuevo proyecto",
     empty: "Todavía no hay proyectos registrados.",
     baseBranch: "rama base:",
+    repositoriesAria: (name: string) => `Repositorios de ${name}`,
     edit: "Editar",
     editAria: (name: string) => `Editar ${name}`,
     delete: "Eliminar",
@@ -545,7 +565,9 @@ export const es = {
   hooksPage: {
     title: (name: string) => `Hooks · ${name}`,
     asIn: "Tal como están en ",
+    ofRepository: (slug: string) => ` del repositorio ${slug}`,
     changedByPr: ". Se cambian por PR en el repo. ",
+    repository: "Repositorio",
     backToBoard: "Volver al tablero",
     invalidConfig: "lunasq/hooks/config inválido, se muestran los valores por defecto: ",
     noHooks: (points: string) => `Sin hooks: ${points}.`,
@@ -564,6 +586,10 @@ export const es = {
     branch: "Branch",
     worktree: "Worktree",
     pr: "PR",
+    prAggregate: "PRs (conjunto)",
+    repositories: "Repositorios",
+    worktreeOf: (slug: string) => `Worktree de ${slug}`,
+    prOf: (slug: string) => `PR de ${slug}`,
     noPr: "Sin PR",
     causedBy: "Originada por",
     hold: {

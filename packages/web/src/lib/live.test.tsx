@@ -59,7 +59,12 @@ describe("live updates over SSE", () => {
     const fake = new FakeApi();
     const project = fake.addProject();
     const a = fake.addTask(project.id, { goal: "Primera" });
-    fake.hooks.set(project.id, { baseRef: "a".repeat(40), configError: null, points: [] });
+    fake.hooks.set(project.id, {
+      repository: "repo",
+      baseRef: "a".repeat(40),
+      configError: null,
+      points: [],
+    });
     renderApp(`/projects/${project.id}/hooks`, fake);
     await screen.findByRole("heading", { name: /Hooks/ });
     const before = fake.requests.filter((r) => r.path.endsWith("/hooks/executions")).length;

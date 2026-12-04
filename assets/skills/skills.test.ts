@@ -76,6 +76,7 @@ const PHASES = [
       "criteria",
       "taskList",
       "assumptions",
+      "repositories",
     ],
   },
   {

@@ -78,10 +78,15 @@ const project = await api<{ id: string }>("/api/projects", {
   method: "POST",
   body: JSON.stringify({
     name: "Piloto",
-    repo: "acme/piloto",
-    baseBranch: "main",
-    localPath: fixture.repo,
-    testCommand: "sh test.sh",
+    repositories: [
+      {
+        slug: "piloto",
+        remote: "acme/piloto",
+        baseBranch: "main",
+        localPath: fixture.repo,
+        testCommand: "sh test.sh",
+      },
+    ],
     agentProfiles: {
       refine: profile.id,
       implement: profile.id,
@@ -95,7 +100,7 @@ const project = await api<{ id: string }>("/api/projects", {
 async function mergeTask(taskId: string): Promise<{ url: string }> {
   const task = await api<{ branch: string | null }>(`/api/tasks/${taskId}`);
   if (!task.branch) throw new Error(`task ${taskId} has no branch`);
-  const pr = await github.findOpenPr({ head: task.branch, base: "main" });
+  const pr = await github.findOpenPr({ cwd: fixture.repo, head: task.branch, base: "main" });
   if (!pr) throw new Error(`task ${taskId} has no open PR`);
   mergeIntoMain(fixture, task.branch);
   github.merge(pr.url);

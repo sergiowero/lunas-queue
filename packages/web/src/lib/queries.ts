@@ -21,10 +21,10 @@ export const queries = {
       queryKey: ["tasks", projectId ?? null],
       queryFn: () => api.tasks(projectId),
     }),
-  projectHooks: (projectId: string) =>
+  projectHooks: (projectId: string, repositoryId?: string) =>
     queryOptions({
-      queryKey: ["project", projectId, "hooks"],
-      queryFn: () => api.projectHooks(projectId),
+      queryKey: ["project", projectId, "hooks", repositoryId ?? null],
+      queryFn: () => api.projectHooks(projectId, repositoryId),
     }),
   hookExecutions: (projectId: string) =>
     queryOptions({
